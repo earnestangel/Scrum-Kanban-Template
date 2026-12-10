@@ -72,16 +72,23 @@ const stagedText = (rel) => (fs.existsSync(path.join(tmp, rel)) ? fs.readFileSyn
 
 // 2. User-owned tier decisions.
 if (process.env.KANBAN_ALLOW_TIER_EDIT !== '1') {
-  const overrides = (text) => {
+  // The overrides of the board and its archive together: archive moves a ticket's full record, override
+  // included, to board-archive.json and leaves a stub without it. That move is not a tier change.
+  const overrides = (boardText, archiveText) => {
     try {
-      return JSON.stringify(Object.fromEntries(tickets(JSON.parse(text)).filter((t) => t.tier_override != null).map((t) => [t.id, t.tier_override])));
+      const map = {};
+      for (const text of [archiveText, boardText]) {
+        if (!text) continue;
+        for (const t of tickets(JSON.parse(text))) if (!t.archived && t.tier_override != null) map[t.id] = t.tier_override;
+      }
+      return JSON.stringify(Object.entries(map).sort(([a], [b]) => a.localeCompare(b)));
     } catch {
       return null;
     }
   };
   const tierProblems = [];
-  const [before, after] = [head(BOARD_FILE), staged(BOARD_FILE)];
-  if (after !== null && overrides(before ?? '{}') !== overrides(after)) {
+  const after = staged(BOARD_FILE);
+  if (after !== null && overrides(head(BOARD_FILE) ?? '{}', head(ARCHIVE_FILE)) !== overrides(after, staged(ARCHIVE_FILE))) {
     tierProblems.push(`a staged change to ${BOARD_FILE} adds, changes, or removes a "tier_override". Only the user decides tiers (protocol 1.2).`);
   }
   // A new tiers.json (first install) is fine; changing a committed one is the user's call.

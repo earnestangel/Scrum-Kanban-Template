@@ -146,3 +146,30 @@ test('pre-commit: notes moved by archive are script writes', () => {
   git('add', '-A');
   assert.equal(check().status, 0, check().stderr);
 });
+
+// ---------- 0.10.1 ----------
+
+test('pre-commit: archiving a ticket with a tier_override is not a tier change', () => {
+  const { sb, git, check } = repo();
+  // A user-approved override, committed by the user.
+  const b = sb.board();
+  b.tasks[0].tier_override = { tier: 'large', reason: 'user said so' };
+  b.tasks[0].model = 'large';
+  sb.setBoard(b);
+  sb.render();
+  git('add', '-A');
+  git('commit', '-qm', 'override', '--no-verify');
+  // archive moves the full record, override included, to board-archive.json and leaves a stub.
+  const moved = sb.board();
+  const rec = moved.tasks[0];
+  moved.tasks[0] = { id: rec.id, title: rec.title, status: rec.status, points: rec.points, parent: rec.parent, model: rec.model, archived: true };
+  sb.write('docs/kanban/board-archive.json', JSON.stringify({ epics: [], stories: [], tasks: [{ ...rec, archived_at: '2026-12-10T00:00:00Z' }], chores: [], bugs: [] }, null, 2));
+  sb.setBoard(moved);
+  git('add', '-A');
+  const r = check({ KANBAN_ALLOW_MANUAL_EDIT: '1' });
+  assert.doesNotMatch(r.stderr, /tier_override/);
+  // Dropping the override from the archive record is still a tier change.
+  sb.write('docs/kanban/board-archive.json', JSON.stringify({ epics: [], stories: [], tasks: [{ ...rec, tier_override: null }], chores: [], bugs: [] }, null, 2));
+  git('add', '-A');
+  assert.match(check({ KANBAN_ALLOW_MANUAL_EDIT: '1' }).stderr, /tier_override/);
+});

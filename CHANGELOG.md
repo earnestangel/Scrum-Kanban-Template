@@ -2,6 +2,13 @@
 
 Upgrade steps for each version: [docs/upgrade.md](docs/upgrade.md).
 
+## 0.10.1
+
+Fixes found while upgrading a long-running project from 0.9.0 to 0.10.0.
+
+- **`upgrade` keeps the project's own sections inside the `AGENTS.md` block.** 0.10.0 replaced the whole block, so sections a project had written inside it were lost (for example its own rules numbered 1.8 and 1.9, or a subsection of the documentation catalog). The installer now knows every heading the template's block has had. It moves any other section below the block unchanged, and says so. Edits to the template's own sections inside the block are still replaced; `git diff AGENTS.md` shows them.
+- **The `pre-commit` check no longer reports a tier change when `archive` moves a ticket that has a `tier_override`.** It compared overrides in `board.json` only, and the moved record leaves only a stub there. It now compares the board and `board-archive.json` together. Removing or changing an override is still refused without `KANBAN_ALLOW_TIER_EDIT=1`.
+
 ## 0.10.0
 
 Token cost and AI tools. Agents spent most of their context on the process, not on the code. A worker loaded about 80 to 130 KB before it read a line of code: the `AGENTS.md` block, a context pack of up to 60 KB, `protocol.md` read whole for one rule, the `ticket.mjs` usage, the note template, and long `verify_cmd` logs, read once by the worker and again by the reviewer. The board commands are now an MCP server, and the procedures are skills that load only when needed. Each output says what the agent needs and no more. Details: [docs/mcp.md](docs/mcp.md).
