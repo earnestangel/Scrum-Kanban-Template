@@ -97,6 +97,7 @@ for (const t of all) {
   if (t.parent && !byId.has(t.parent)) errors.push(`${at}: parent ${t.parent} does not exist`);
   for (const k of ['created_at', 'updated_at', 'started_at', 'done_at']) if (t[k] != null && !iso(t[k])) errors.push(`${at}: ${k} "${t[k]}" is not ISO 8601 UTC (for example 2026-10-23T15:52:42Z)`);
   if (t.rework_count != null && !(Number.isInteger(t.rework_count) && t.rework_count >= 0)) errors.push(`${at}: rework_count must be a whole number`);
+  if (t.rework_reasons != null && !(Array.isArray(t.rework_reasons) && t.rework_reasons.every((r) => typeof r === 'string'))) errors.push(`${at}: rework_reasons must be a list of reasons`);
   if (isStub(t)) continue;
 
   if (container(t)) {
@@ -432,8 +433,10 @@ if (errors.length) {
 const current = fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
 const summary = `${all.length} tickets, ${active.length} in progress${active.map((t) => ` (${t.id} by ${t.assignee ?? '(none)'} since ${t.claimed_at ?? '?'})`).join('')}, ${blocked.length} blocked`;
 // Session brief (protocol 5.3): the same for every provider, because every session starts with --check.
+// After a ticket.mjs write the list would hide the result line, so it shows the count; --check shows the list.
 const brief = [
-  ...(decisions.length ? [`Waiting on the user (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}: ${d.question} (blocks ${(d.blocks ?? []).join(', ')})`)] : []),
+  ...(decisions.length && fromTicket ? [`Waiting on the user: ${decisions.length} decision${decisions.length === 1 ? '' : 's'} (${decisions.map((d) => d.id).join(', ')}). The list: node scripts/kanban/render-board.mjs --check`] : []),
+  ...(decisions.length && !fromTicket ? [`Waiting on the user (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}: ${d.question} (blocks ${(d.blocks ?? []).join(', ')})`)] : []),
   ...(waitingAdrs.size ? ['ADRs not accepted; the tickets that depend on them cannot be claimed (only the user accepts an ADR):', ...[...waitingAdrs].map(([id, ids]) => `  ${adrOf(id).file} (${adrOf(id).status ?? 'no status'}): ${[...new Set(ids)].join(', ')}`)] : []),
   ...(toClose.length ? [`Ready to close, after asking the user (protocol 8.2): ${toClose.map((t) => t.id).join(', ')}`] : []),
   ...(fromTicket ? [] : driftLines),

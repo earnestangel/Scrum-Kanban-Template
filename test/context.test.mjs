@@ -320,8 +320,9 @@ test('velocity: started_at, done_at, done_by, rework_count persist; stats and BO
   let t = sb.task('TASK-001');
   // The claim fields are cleared; who delivered it stays.
   assert.deepEqual([t.assignee, t.claimed_at, t.done_by, t.done_by_model], [null, null, 'claude-medium', SONNET]);
-  ok(sb.ticket(['review', 'TASK-001', '--outcome', 'REWORK', '--reviewer', 'claude-large', '--model', OPUS, '--text', 'Fix x.']));
+  ok(sb.ticket(['review', 'TASK-001', '--outcome', 'REWORK', '--reason', 'acceptance', '--reviewer', 'claude-large', '--model', OPUS, '--text', 'Fix x.']));
   assert.equal(sb.task('TASK-001').rework_count, 1);
+  assert.deepEqual(sb.task('TASK-001').rework_reasons, ['acceptance']);
   ok(sb.ticket(['claim', 'TASK-001', '--worker', 'claude-medium-2', '--model', SONNET]));
   ok(sb.ticket(['handover', 'TASK-001', '--status', 'REVIEW', '--text', 'Fixed.']));
   ok(sb.ticket(['review', 'TASK-001', '--outcome', 'DONE', '--reviewer', 'claude-large', '--model', OPUS, '--text', 'ok']));

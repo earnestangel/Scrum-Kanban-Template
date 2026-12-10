@@ -78,7 +78,8 @@
     "done_at": "2026-10-23T16:10:05Z",
     "done_by": "claude-medium",
     "done_by_model": "claude-sonnet-5-5",
-    "rework_count": 0
+    "rework_count": 0,
+    "rework_reasons": []
   },
   "epics": [],
   "stories": [],

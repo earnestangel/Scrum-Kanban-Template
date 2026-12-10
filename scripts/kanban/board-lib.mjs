@@ -237,7 +237,7 @@ export function loadArchive(root) {
   return JSON.parse(fs.readFileSync(f, 'utf8'));
 }
 // The fields a stub keeps on the board. Everything else lives in the archive file.
-export const STUB_FIELDS = ['id', 'title', 'status', 'points', 'parent', 'model', 'order', 'design', 'created_at', 'updated_at', 'started_at', 'done_at', 'done_by', 'done_by_model', 'rework_count', 'stamps_backfilled'];
+export const STUB_FIELDS = ['id', 'title', 'status', 'points', 'parent', 'model', 'order', 'design', 'created_at', 'updated_at', 'started_at', 'done_at', 'done_by', 'done_by_model', 'rework_count', 'rework_reasons', 'stamps_backfilled'];
 // A note by ID: the live one, else the archived one. Returns the text or null.
 export function readNote(root, id) {
   for (const dir of [HANDOVER_DIR, ARCHIVE_NOTE_DIR]) {
@@ -267,6 +267,8 @@ export function velocity(all, { since } = {}) {
       cycle_hours_median: cycle === null ? null : Math.round(cycle * 10) / 10, cycle_measured: measured.length,
       reworked: reworked.length, reworks: list.reduce((n, t) => n + (t.rework_count ?? 0), 0),
       rework_rate: list.length ? Math.round((reworked.length / list.length) * 100) : null,
+      // Why tickets were sent back (review --reason); tickets reworked before 0.10 have no reason.
+      rework_reasons: list.flatMap((t) => t.rework_reasons ?? []).reduce((o, r) => ({ ...o, [r]: (o[r] ?? 0) + 1 }), {}),
     };
   };
   return { all: group(leaves), by_tier: Object.fromEntries(['small', 'medium', 'large'].map((k) => [k, group(leaves.filter((t) => t.model === k))])) };

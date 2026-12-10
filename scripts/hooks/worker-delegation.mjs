@@ -22,6 +22,7 @@
 //                                     allow grooming, review, tier_override, or tiers.json changes.
 //   KANBAN_DELEGATE=off               disables this hook.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { ARCHIVE_FILE, BOARD_FILE, BOARD_MD, DESIGN_FILE, HANDOVER_DIR, SCRIPT_WRITES_FILE, isContainer, loadBoard, tickets as flatten } from '../kanban/board-lib.mjs';
 import { adrConfig } from '../kanban/design-lib.mjs';
@@ -51,12 +52,22 @@ const byId = new Map(tickets.map((t) => [t.id, t]));
 // A story or epic with children is IN_PROGRESS while its children are worked; only a leaf holds the WIP slot.
 const active = tickets.filter((t) => t.status === 'IN_PROGRESS' && !isContainer(t, tickets));
 const isSub = !!event.agent_id;
-// Older Claude Code versions send no agent_type; trust them as workers.
-const isWorker = isSub && (event.agent_type ?? 'ticket-worker') === 'ticket-worker';
+// Older Claude Code versions send no agent_type; trust them as workers. ticket-worker-<tier> are the MCP workers.
+const WORKER_TYPE = /^ticket-worker(?:-(small|medium|large))?$/;
+const isWorker = isSub && WORKER_TYPE.test(event.agent_type ?? 'ticket-worker');
+const wipLimit = Number.isInteger(board.wip_limit) && board.wip_limit > 0 ? board.wip_limit : 1;
 // The model the calling agent really runs on, from its transcript. Null when unknown; checks that need it pass.
 const actorModel = isSub ? lastModel(agentTranscript(event), { sidechain: true }) : lastModel(event.transcript_path);
 const isCoordinator = !isSub && (actorModel === null || fits(actorModel, 'large'));
 const largeAlias = aliasForTier('large', tierModels) ?? 'a model listed for "large"';
+// The "model:" line of a project agent file, for a dispatch that gives no model.
+function agentFileModel(name) {
+  try {
+    return fs.readFileSync(path.join(root, '.claude', 'agents', `${name}.md`), 'utf8').match(/^model:\s*["']?([^"'\s]+)/m)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
 const whoAmI = isSub ? `the ${event.agent_type ?? 'ticket-worker'} subagent (${actorModel ?? 'model unknown'})` : `this session (${actorModel})`;
 const notCoordinator = () =>
   `Coordinator work (grooming, board updates, reviews) needs the large tier: a model listed for "large" in ${tierSource} (${listed('large')}). ` +
@@ -77,20 +88,25 @@ const handEdit = (rel) =>
 
 // ---------- worker dispatch ----------
 if (tool === 'Agent' || tool === 'Task') {
-  if (ti.subagent_type !== 'ticket-worker') process.exit(0);
+  const typeMatch = String(ti.subagent_type ?? '').match(WORKER_TYPE);
+  if (!typeMatch) process.exit(0);
   const id = (String(ti.prompt ?? '').match(/\b[A-Z]+-\d+\b/g) ?? []).find((m) => byId.has(m));
-  if (!id) deny('Name the ticket in the ticket-worker prompt, for example "Ticket: TASK-001. Worker name: claude-small." (protocol 6.3.1).');
+  if (!id) deny(`Name the ticket in the ${ti.subagent_type} prompt, for example "Ticket: TASK-001." (protocol 6.3.1).`);
   const t = byId.get(id);
   if (!tierModels[t.model]) deny(`${id} has no valid model tier, so it is not groomed. Groom it before dispatch (protocol 3.1).`);
   const problem = tierProblem(t);
   if (problem) deny(`${id}: ${problem}. Fix board.json and render it before dispatch.`);
   if (!['TODO', 'PAUSED', 'IN_PROGRESS'].includes(t.status)) deny(`${id} is ${t.status}. Only TODO or PAUSED tickets can be dispatched (protocol 1.3).`);
-  const other = active.find((x) => x.id !== id);
-  if (other) deny(`${other.id} is already IN_PROGRESS. Ask the user whether to PAUSE or ABANDON it first (protocol 5.2).`);
-  if (ti.isolation === 'worktree') deny('Workers run in the main checkout. Dispatch ticket-worker without isolation: "worktree" (protocol 5.1).');
+  const others = active.filter((x) => x.id !== id);
+  if (others.length >= wipLimit) deny(`${others.map((x) => x.id).join(', ')} already IN_PROGRESS (wip_limit ${wipLimit}). Ask the user whether to PAUSE or ABANDON one first (protocol 5.2).`);
+  if (ti.isolation === 'worktree') deny('Workers run in the main checkout. Dispatch the worker without isolation: "worktree" (protocol 5.1).');
   const tier = requiredTier(t);
+  // A tier agent (ticket-worker-<tier>, written by mcp-setup.mjs) serves its own tier only.
+  if (typeMatch[1] && typeMatch[1] !== tier && !inline.has(id)) deny(`${id} is tier "${tier}"; ${ti.subagent_type} serves "${typeMatch[1]}". Dispatch ticket-worker-${tier} (protocol 6.3.1).`);
   const suggest = aliasForTier(tier, tierModels);
-  const { model, via } = resolveClaudeAlias(ti.model ?? '');
+  // Without a model, a tier agent runs the model in its agent file.
+  const fileModel = typeMatch[1] && !ti.model ? agentFileModel(ti.subagent_type) : null;
+  const { model, via } = resolveClaudeAlias(ti.model ?? fileModel ?? '');
   if (!model) deny(`Dispatch ticket-worker with an explicit model${suggest ? `: "${suggest}"` : ''}. ${id} is tier "${tier}" (protocol 6.3.1).`);
   const shown = via ? `"${ti.model ?? ''}" (runs ${model} via ${via})` : `"${model}"`;
   if (!fits(model, tier)) {
@@ -105,6 +121,20 @@ if (tool === 'Agent' || tool === 'Task') {
   if (via) {
     const short = model.split('/').pop().split('.').pop().replace(/[^\w-]/g, '');
     allowWithNote(`${id}: the worker runs ${model} (${via}), listed for "${tier}". Use worker name "${short}-${tier}" and --model "${model}" with ticket.mjs claim.`);
+  }
+  process.exit(0);
+}
+
+// ---------- kanban MCP tools (scripts/kanban/mcp-server.mjs) ----------
+// The coordinator server ("kanban") is for the main session on the large tier; the worker servers live in
+// the ticket-worker-<tier> agents. The servers enforce the board rules; this checks who calls them.
+if (/^mcp__kanban(?:-worker[\w-]*)?__/.test(tool)) {
+  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify)$/;
+  if (tool.startsWith('mcp__kanban__')) {
+    if (isSub && !READ_ONLY.test(tool)) deny(`${tool} is coordinator work; a subagent never runs it (protocol 1.1, 6.5). Workers use their kanban-worker tools.`);
+    if (!isSub && !READ_ONLY.test(tool) && !isCoordinator) deny(notCoordinator());
+  } else if (!isSub && !inline.size) {
+    deny('The kanban-worker tools belong to a ticket-worker-<tier> agent. The coordinator dispatches the worker instead of claiming the ticket itself (protocol 6.3.1).');
   }
   process.exit(0);
 }

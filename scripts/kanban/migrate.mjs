@@ -71,6 +71,7 @@ const TICKET_TEMPLATE = {
   done_by: 'claude-medium',
   done_by_model: 'claude-sonnet-5-5',
   rework_count: 0,
+  rework_reasons: [],
 };
 
 const firstDir = (list, fallback) => list.find((d) => fs.existsSync(path.join(root, d)) && fs.statSync(path.join(root, d)).isDirectory()) ?? fallback;

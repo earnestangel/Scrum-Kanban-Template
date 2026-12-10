@@ -11,6 +11,7 @@
 //   --no-codegraph         skip CodeGraph MCP configs and codegraph.json
 //   --no-git-hooks         do not set core.hooksPath (pre-commit board check, CodeGraph sync)
 //   --no-ci                do not add the GitHub Actions board check
+//   --no-mcp               do not write the board's MCP server entries (scripts/kanban/mcp-setup.mjs)
 //
 // Never overwrites project data: tickets, handover notes, and your own text outside the marked blocks in
 // AGENTS.md, CLAUDE.md, and GEMINI.md stay as they are. board.json gets schema updates in place (scripts/kanban/migrate.mjs).
@@ -153,6 +154,8 @@ function install(isUpgrade) {
     base_branch: opt('base-branch') ?? saved.base_branch ?? 'develop',
     codegraph: flag('no-codegraph') ? false : (saved.codegraph ?? true),
     ci: flag('no-ci') ? false : (saved.ci ?? true),
+    // Models per provider for the MCP entries are kept (scripts/kanban/mcp-setup.mjs --provider ...).
+    mcp: { ...(saved.mcp ?? {}), enabled: flag('no-mcp') ? false : (saved.mcp?.enabled ?? true) },
   };
   const branch = withBranch(cfg.base_branch);
 
@@ -160,6 +163,15 @@ function install(isUpgrade) {
   // previous install owned that the template no longer ships are deleted.
   const owned = ['docs/kanban/protocol.md', 'docs/kanban/providers.md', 'docs/kanban/handovers/_TEMPLATE.md', '.claude/agents/ticket-worker.md', ...walk('scripts')];
   for (const rel of owned) copyOwned(rel, rel.endsWith('protocol.md') ? branch : undefined);
+  // Agent Skills (SKILL.md): .claude/skills/ for Claude Code, .agents/skills/ for Codex, Gemini CLI, opencode,
+  // and the other tools that read the shared folder. A skill loads only when its task comes up.
+  for (const rel of walk('skills')) {
+    for (const dir of ['.claude/skills', '.agents/skills']) {
+      const to = rel.replace(/^skills\//, `${dir}/`);
+      if (!self) write(to, read(src(rel)), fs.existsSync(dest(to)) ? 'update' : 'create');
+      owned.push(to);
+    }
+  }
   if (!self) for (const rel of saved.owned ?? []) if (!owned.includes(rel)) remove(rel);
   cfg.owned = owned;
 
@@ -194,7 +206,8 @@ function install(isUpgrade) {
   const ours = (h) => /scripts[\/]hooks[\/][\w-]+\.mjs/.test(h?.command ?? '');
   mergeJson('.claude/settings.json', (s) => {
     s.permissions ??= {};
-    s.permissions.allow = [...new Set([...(s.permissions.allow ?? []), ...(cfg.codegraph ? tpl.permissions.allow : [])])];
+    const want = tpl.permissions.allow.filter((p) => (p.startsWith('mcp__codegraph') ? cfg.codegraph : p.startsWith('mcp__kanban') ? cfg.mcp.enabled : true));
+    s.permissions.allow = [...new Set([...(s.permissions.allow ?? []), ...want])];
     s.hooks ??= {};
     for (const event of Object.keys(s.hooks)) {
       s.hooks[event] = (s.hooks[event] ?? []).map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !ours(h)) })).filter((g) => g.hooks.length);
@@ -224,7 +237,8 @@ function install(isUpgrade) {
     else if (!oc.includes('codegraph')) manual.push('opencode.jsonc exists: add the "mcp.codegraph" entry from the template by hand.');
   }
 
-  appendLines('.gitignore', ['.claude/settings.local.json', SCRIPT_WRITES_FILE]);
+  // .kanban/: verify logs and MCP usage, local to each checkout.
+  appendLines('.gitignore', ['.claude/settings.local.json', SCRIPT_WRITES_FILE, '.kanban/']);
   appendLines('.gitattributes', ['scripts/git-hooks/* text eol=lf']);
 
   // Git hooks: only take over core.hooksPath when nothing else owns it. pre-commit checks the board for
@@ -244,6 +258,16 @@ function install(isUpgrade) {
 
   write(CONFIG_FILE, JSON.stringify(cfg, null, 2) + '\n', saved.version ? 'update' : 'create');
   if (!dryRun && Object.keys(scriptWrites).length) recordScriptWrites(DEST, scriptWrites);
+
+  // MCP entries for every AI tool: the coordinator server, and one worker server per tier (mcp-setup.mjs).
+  if (cfg.mcp.enabled && !self) {
+    if (dryRun) log.push('mcp      scripts/kanban/mcp-setup.mjs would write the MCP entries (.mcp.json, .claude/agents/ticket-worker-<tier>.md, ...)');
+    else {
+      const r = spawnSync(process.execPath, [dest('scripts/kanban/mcp-setup.mjs')], { cwd: DEST, encoding: 'utf8' });
+      for (const l of `${r.stdout}${r.stderr}`.split('\n').filter((x) => /^\s+(create|update|manual)/.test(x))) log.push(`mcp      ${l.trim()}`);
+      if (r.status !== 0) manual.push(`scripts/kanban/mcp-setup.mjs failed: ${(r.stderr || r.stdout).trim()}`);
+    }
+  }
 
   // Board data: scripts/kanban/migrate.mjs brings board.json to this version's schema, in place, and renders it.
   const migrated = self ? null : migrateBoard();
@@ -291,6 +315,10 @@ function doctor() {
   if (process.env.CLAUDE_CODE_SUBAGENT_MODEL) {
     const m = process.env.CLAUDE_CODE_SUBAGENT_MODEL;
     ok(TIERS.every((k) => modelFitsTier(m, k, tiers.models)), `CLAUDE_CODE_SUBAGENT_MODEL=${m} forces every worker onto one model`, 'Workers on other tiers will be denied. Unset it, or see docs/kanban/providers.md.');
+  }
+  if (cfg?.mcp?.enabled !== false && fs.existsSync(dest('scripts/kanban/mcp-setup.mjs'))) {
+    const m = spawnSync(process.execPath, [dest('scripts/kanban/mcp-setup.mjs'), '--check'], { cwd: DEST, encoding: 'utf8' });
+    ok(m.status === 0, `MCP entries ${m.status === 0 ? 'up to date' : 'missing or out of date'}: ${m.stdout.split('\n')[0].replace(/^\[check\]\s*/, '')}`, 'Run: node scripts/kanban/mcp-setup.mjs (other tools: --provider codex|gemini|opencode|vscode --large <model> --medium <model> --small <model>)');
   }
   const r = spawnSync(process.execPath, [dest('scripts/kanban/render-board.mjs'), '--check'], { encoding: 'utf8' });
   ok(r.status === 0, `board check: ${(r.stdout || r.stderr).trim().split('\n').pop()}`, 'Fix the errors above, then run: node scripts/kanban/render-board.mjs');
