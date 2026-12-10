@@ -22,10 +22,22 @@ To upgrade from a local clone of the template (for example a branch that is not 
 | `docs/kanban/handovers/*.md`, `HANDOVERS.md` | **Kept.** No upgrade writes a note. |
 | `docs/kanban/KNOWLEDGE.md` | Created when missing; lines are added for findings that have none. Existing lines are kept. |
 | `docs/kanban/BOARD.md` | Regenerated. |
-| `.scrum-kanban.json` | `version` and `owned` are updated. |
+| `.scrum-kanban.json` | `version` and `owned` are updated. `mcp.models` (your models per tool) is kept. |
+| `.claude/skills/kanban-*`, `.agents/skills/kanban-*` | **Replaced.** Template-owned skills. |
+| `.mcp.json` `kanban` entries, `.claude/agents/ticket-worker-<tier>.md`, the `# scrum-kanban:mcp` block of `.codex/config.toml`, the `kanban*` entries of `.gemini/settings.json`, `.vscode/mcp.json`, `opencode.jsonc` | **Rewritten** by `scripts/kanban/mcp-setup.mjs` from `tiers.json` and `mcp.models` (skip with `--no-mcp`). Other entries stay. |
 | `.mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`, `.codex/config.toml`, `.gitignore`, `.gitattributes` | Missing entries are added. |
 
 `upgrade` never touches your tickets' own fields, `tier_override`, or your text outside the marked blocks.
+
+## 0.10.0
+
+1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`, then `doctor`.
+2. Restart your AI tool so it loads the new `kanban` MCP server. In Claude Code, trust the folder when asked: the `ticket-worker-<tier>` agents carry their own server.
+3. Other tools: `node scripts/kanban/mcp-setup.mjs --provider codex|gemini|opencode|vscode --large <model> --medium <model> --small <model>`. Each model must be listed for its tier in `tiers.json`.
+4. Scripts or notes of yours that run `review --outcome REWORK` need `--reason acceptance|design|tests|scope|quality|other`.
+5. Commit `.mcp.json`, `.claude/agents/`, `.claude/skills/`, `.agents/skills/`, and the tool configs. `.kanban/` (verify logs, MCP usage) is local and ignored.
+
+Nothing in `board.json` needs a change. New tickets get `rework_reasons: []`, and older tickets read a missing field as empty.
 
 ## The migration command
 

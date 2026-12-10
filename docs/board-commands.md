@@ -35,16 +35,16 @@ Each command:
 | Tell several tickets to read a story note | `ticket.mjs note <STORY> --type GROOMING --body x.md --link <ID> --link <ID>`, or `--link children`. |
 | Ask the user something | `ticket.mjs decision new --question "..." --blocks <ID>`. It shows at the top of `BOARD.md` and in the session brief. Record the answer with `ticket.mjs decision <DEC-ID> --resolve "..."` (protocol section 5.4). |
 | Abandon or unblock a ticket | `ticket.mjs status <ID> --to ABANDONED --reason ...` or `--to TODO`. |
-| Run a ticket | The coordinator starts a worker on a model listed for the ticket's tier (protocol section 6.3.1): in Claude Code the `ticket-worker` subagent; elsewhere a subagent or headless CLI run, or a hand-off to a new session. The worker runs `ticket.mjs context <ID>`, reads the pack, and claims with `ticket.mjs claim`. The coordinator never executes a ticket itself. Only one ticket runs at a time. |
+| Run a ticket | The coordinator starts a worker on a model listed for the ticket's tier (protocol section 6.3.1): in Claude Code the `ticket-worker-<tier>` subagent with its own `kanban-worker` MCP tools ([mcp.md](mcp.md)); elsewhere a subagent or headless CLI run, or a hand-off to a new session. The worker reads the pack (`kanban_context`, or `ticket.mjs context <ID> --budget 6000`), claims, runs `verify`, and hands over with fields (`handover --json`). The coordinator never executes a ticket itself. At most `wip_limit` tickets run at a time (default 1). |
 | Use another model or tool | List its model IDs in `docs/kanban/tiers.json` (you edit it; agents cannot). See [providers.md](kanban/providers.md). |
 | Resume a ticket on another model | `ticket.mjs claim` on any model listed for the tier. For a one-off mismatch, start the session with `KANBAN_INLINE=<ID>` (providers.md section 10). |
 | Handle a blocker | Worker runs `ticket.mjs handover <ID> --status BLOCKED --reason ...`, then stops. That frees the WIP slot. Coordinator resolves it or asks you, then runs `ticket.mjs status <ID> --to TODO`. |
 | Recover a dead worker | At session start the coordinator checks for an `IN_PROGRESS` claim it did not make, asks you, then runs `ticket.mjs recover` (protocol section 5.3). |
-| Review and close a ticket | Coordinator reruns `verify_cmd`, checks acceptance, runs `ticket.mjs review <ID> --outcome DONE\|REWORK` (protocol sections 3.2–3.3). With the design anchor on, the body needs a **Design** line. |
+| Review and close a ticket | Coordinator reads `ticket.mjs review-pack <ID>` (acceptance, handover, files changed, flags), reruns `ticket.mjs verify <ID>`, checks acceptance against the diff, and runs `ticket.mjs review <ID> --outcome DONE`, or `--outcome REWORK --reason acceptance\|design\|tests\|scope\|quality\|other` (protocol sections 3.2–3.3). With the design anchor on, the body needs a **Design** line. |
 | Close a story or epic | When every child is closed it shows `REVIEW`. The coordinator asks you, refreshes the epic's `STATE`, then runs `ticket.mjs close <ID> --body close.md`; the body needs a **Knowledge** line (protocol sections 4.1, 8.2). |
 | Keep a project fact | Write it in the findings folder, then `ticket.mjs finding <file> --summary "<one line>" --agent <name>` (protocol section 6.7). |
-| Shrink the board | Write the story's Digest with `ticket.mjs state <STORY>`, then `ticket.mjs archive <STORY>` (protocol section 6.6). |
-| Measure | `ticket.mjs stats`, `ticket.mjs stats --days 14`, `ticket.mjs stats --json`. `BOARD.md` has a short table. |
+| Shrink the board | Write the story's Digest with `ticket.mjs state <STORY>`, then `ticket.mjs archive <STORY>`, or `ticket.mjs archive all` (protocol section 6.6). |
+| Measure | `ticket.mjs stats`, `ticket.mjs stats --days 14`, `ticket.mjs stats --json`: velocity per tier, rework reasons, and the MCP tools' output size on this machine. `BOARD.md` has a short table. |
 | Regenerate the board | `node scripts/kanban/render-board.mjs` |
 | Validate the board (CI) | `node scripts/kanban/render-board.mjs --check` |
 | Open the web board | `node scripts/kanban/board-server.mjs --open` ([web-board.md](web-board.md)) |
