@@ -2,7 +2,7 @@
 
 A Scrum Kanban workflow for AI coding agents. A coordinator on a strong model grooms tickets once, with full context. A worker on a cheaper model tier then executes each ticket without rediscovering the code. The board lives in your repository as `docs/kanban/board.json`, validated by a zero-dependency Node script.
 
-The workflow is provider-agnostic. Claude Code, Gemini CLI, Codex, opencode, and other agents that read `AGENTS.md` run the same steps. To make this possible, the board allows **one ticket `IN_PROGRESS` at a time** (WIP 1), in the main checkout. The flow needs no subagents, no worktrees, and no specific model family. Tickets name a model tier (`small`, `medium`, `large`). The project's `docs/kanban/tiers.json`, which you own, lists the model IDs that count as each tier.
+The workflow is provider-agnostic. Claude Code, Gemini CLI, Codex, opencode, and other agents that read `AGENTS.md` run the same steps, through an MCP server or the command line. By default the board allows **one ticket `IN_PROGRESS` at a time** (`wip_limit` 1, which you may raise for independent tickets), in the main checkout. The flow needs no subagents, no worktrees, and no specific model family. Tickets name a model tier (`small`, `medium`, `large`). The project's `docs/kanban/tiers.json`, which you own, lists the model IDs that count as each tier.
 
 What keeps a long project on course:
 
@@ -14,6 +14,7 @@ What keeps a long project on course:
 | Project facts live in one tool's memory | Findings in the repository, indexed in `docs/kanban/KNOWLEDGE.md`. |
 | Nothing can be measured | `started_at`, `done_at`, `done_by`, `rework_count`, and `ticket.mjs stats`. |
 | Status goes stale | Epic and story status and points are derived from their children; one `decisions_pending` list says what waits on you. |
+| The process eats the context | **MCP server and skills** (0.10): one tool call per board step with a one-line answer, a token-budgeted context pack, verify output reduced to the failing lines, structured handovers, a review pack, and procedures that load only when needed. |
 
 ## Quick start
 
@@ -53,6 +54,7 @@ node scripts/kanban/board-server.mjs --open    # web board, http://127.0.0.1:447
 | Install CodeGraph, and know why the hooks do what they do | [docs/codegraph.md](docs/codegraph.md) |
 | Know what each Claude Code hook, git hook, and CI check enforces | [docs/hooks.md](docs/hooks.md) |
 | Use the web board | [docs/web-board.md](docs/web-board.md) |
+| Give agents the board as MCP tools, set up each AI tool, and cut token cost | [docs/mcp.md](docs/mcp.md) |
 | Use another tool or model (LiteLLM, Bedrock, Codex, Gemini, opencode); user switches | [docs/kanban/providers.md](docs/kanban/providers.md) |
 | Read the rules agents follow | [AGENTS.md](AGENTS.md), [docs/kanban/protocol.md](docs/kanban/protocol.md) |
 | Change the template itself | [docs/contributing.md](docs/contributing.md) |

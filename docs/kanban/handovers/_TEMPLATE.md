@@ -51,6 +51,21 @@ The sections below are the entry bodies; ticket.mjs writes the headers. See docs
 
 ## PROGRESS · YYYY-MM-DDTHH:mm:ssZ · <worker agent/model> · PAUSED | BLOCKED | REVIEW | ABANDONED
 
+<!-- Preferred: give the handover as fields (MCP kanban_handover, or ticket.mjs handover <ID> --status <S> --json -),
+and ticket.mjs writes this entry the same way for every agent:
+{ "summary": "what was done, a few lines",            later tickets read this
+  "files_changed": ["path/to/file.ts"],
+  "acceptance": [{ "met": true, "evidence": "..." }],  one per acceptance item, in the ticket's order
+  "choices_made": ["what the ticket did not say, and what was chosen"],   [] for none
+  "questions": ["for the user"], "flags_addressed": ["FLAG from X: how"],
+  "design_check": "how the result matches each design source",            with design sources
+  "notes": "anything else" }
+REVIEW needs every item met with evidence, a verify PASS since the claim (ticket.mjs verify), and choices_made.
+A free-form body with the sections below is still accepted. -->
+
+**Summary**
+- What was done, in a few lines.
+
 **Files changed**
 - `path/to/file.ts`: what changed.
 

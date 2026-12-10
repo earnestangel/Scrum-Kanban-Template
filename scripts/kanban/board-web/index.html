@@ -242,7 +242,7 @@ const LABEL = { BACKLOG: 'Backlog', TODO: 'To Do', IN_PROGRESS: 'In Progress', P
 const COLOR = { BACKLOG: 'var(--muted)', TODO: 'var(--muted)', IN_PROGRESS: 'var(--info)', PAUSED: 'var(--warn)', BLOCKED: 'var(--danger)', REVIEW: 'var(--purple)', DONE: 'var(--ok)', ABANDONED: 'var(--border)' };
 // Same group-to-type mapping as scripts/kanban/render-board.mjs.
 const GROUPS = { epics: 'epic', stories: 'story', tasks: 'task', chores: 'chore', bugs: 'bug' };
-const KNOWN = ['id', 'title', 'description', 'status', 'type', 'points', 'parent', 'children', 'requires', 'blocks', 'model', 'assignee', 'claimed_at', 'worker_model', 'blocked_reason', 'context', 'acceptance', 'verify_cmd', 'handovers', 'created_at', 'updated_at', 'last_actor', 'claims', 'order', 'design', 'adrs', 'started_at', 'done_at', 'done_by', 'done_by_model', 'rework_count', 'stamps_backfilled', 'archived', 'archived_at', 'estimate'];
+const KNOWN = ['id', 'title', 'description', 'status', 'type', 'points', 'parent', 'children', 'requires', 'blocks', 'model', 'assignee', 'claimed_at', 'worker_model', 'blocked_reason', 'context', 'acceptance', 'verify_cmd', 'handovers', 'created_at', 'updated_at', 'last_actor', 'claims', 'order', 'design', 'adrs', 'started_at', 'done_at', 'done_by', 'done_by_model', 'rework_count', 'rework_reasons', 'stamps_backfilled', 'archived', 'archived_at', 'estimate'];
 // What the Context tab shows: the ticket's own note, what it inherits, or both.
 const CTX = { all: 'All context', own: 'This ticket', inherited: 'Inherited' };
 // Card order within a column. Tickets without the value sort last in both directions.

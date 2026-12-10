@@ -2,6 +2,41 @@
 
 Upgrade steps for each version: [docs/upgrade.md](docs/upgrade.md).
 
+## 0.10.0
+
+Token cost and AI tools. Agents spent most of their context on the process, not on the code. A worker loaded about 80 to 130 KB before it read a line of code: the `AGENTS.md` block, a context pack of up to 60 KB, `protocol.md` read whole for one rule, the `ticket.mjs` usage, the note template, and long `verify_cmd` logs, read once by the worker and again by the reviewer. The board commands are now an MCP server, and the procedures are skills that load only when needed. Each output says what the agent needs and no more. Details: [docs/mcp.md](docs/mcp.md).
+
+### Breaking changes
+
+- **`review --outcome REWORK` needs `--reason`**: `acceptance`, `design`, `tests`, `scope`, `quality`, or `other`. It is stored in the new ticket field `rework_reasons`, and `ticket.mjs stats` counts the reasons.
+- **The `AGENTS.md` block is half as long.** The invariants stay. Grooming, dispatch, review, and the worker procedure moved to the skills `kanban-coordinator` and `kanban-worker`. If your own text pointed at a section of the old block, point it at `docs/kanban/protocol.md` instead.
+- **After a `ticket.mjs` write, the decisions that wait on the user are one count line**, not the list. `render-board.mjs --check` (the session brief) still prints the list.
+
+### Added: MCP server and setup
+
+- `scripts/kanban/mcp-server.mjs`: the board commands as MCP tools, over stdio, with no dependencies. With `--role coordinator` it serves brief, create, groom, edit, status, note, state, review pack, review, close, archive, decision, and stats. With `--role worker` it serves context, claim, verify, handover, flag, and finding. Both roles serve show and protocol. Each tool runs `ticket.mjs --terse`, so every rule still holds. The model comes from the server entry (`KANBAN_MODEL`), and a worker entry serves one tier (`KANBAN_TIER`), so an agent never passes a model and cannot claim another tier. The server also exposes protocol sections as resources (`kanban://protocol/<section>`) and logs each call's size in `.kanban/usage.jsonl`.
+- `scripts/kanban/mcp-setup.mjs`: one command writes the entries for Claude Code (`.mcp.json`), Codex (`.codex/config.toml`), Gemini CLI (`.gemini/settings.json`), opencode (`opencode.jsonc`), and VS Code (`.vscode/mcp.json`). It writes a coordinator entry and a worker entry per tier. Claude Code works with its aliases. For other tools, set a model per tier with `--provider <tool> --large/--medium/--small <model>`; each model is checked against `tiers.json`. `init` and `upgrade` run it, `doctor` checks it, and `--no-mcp` skips it.
+- Claude Code workers per tier: `.claude/agents/ticket-worker-<tier>.md`. Each carries its own `kanban-worker` server with its model fixed, and cannot call the coordinator's tools. The `PreToolUse` hook accepts these agents only for their own tier. It denies coordinator tools to subagents and to a main session that is not on the large tier, and denies worker tools to the main session.
+- Skills: `kanban-coordinator` and `kanban-worker` (`SKILL.md`), installed to `.claude/skills/` and `.agents/skills/`.
+
+### Added: board commands
+
+- `ticket.mjs verify <ID>` runs `verify_cmd`, keeps the full log in `.kanban/logs/`, records the result, and prints PASS, or FAIL with the failing lines and the last lines of output.
+- `ticket.mjs handover <ID> --json -` takes the handover as fields: `summary`, `files_changed`, `acceptance` (one `{ met, evidence }` per item), `choices_made`, `questions`, `flags_addressed`, `design_check`, and `notes`. The script writes the entry the same way for every agent. `REVIEW` is refused without every item met with evidence, a verify PASS recorded since the claim, and `choices_made` (`[]` for none).
+- `ticket.mjs review-pack <ID> [--base <ref>]` gives the reviewer everything in one output: acceptance, the handover, the last verify, the files changed (marking those outside `context.files`), open flags, and design.
+- `ticket.mjs context <ID> --budget <tokens>` keeps only the findings for the ticket's files, and gives the **Summary** of a required ticket's structured handover.
+- `ticket.mjs finding ... --paths <glob>` records which files a finding applies to.
+- `--terse` on every command prints the result line and only what needs attention.
+- `ticket.mjs archive all` archives every closed ticket that can go, and names the `DONE` stories that still need a Digest.
+- `ticket.mjs decision <DEC-ID> --blocks <ID>...` changes which tickets a decision blocks.
+- `ticket.mjs create --order <n>`.
+- `groom` warns about acceptance that postpones work ("later", "for now", "placeholder", ...) without naming the ticket or ADR that owns it.
+- `claim` and the dispatch hook honour `wip_limit` above 1. Tickets in progress at the same time must have disjoint files (protocol 5.1). `wip_limit` stays 1 by default, and only the user changes it.
+
+### Upgrade
+
+Run `upgrade`, then `doctor`. For Codex, Gemini CLI, opencode, or VS Code, run `node scripts/kanban/mcp-setup.mjs --provider <tool> --large <model> --medium <model> --small <model>`. Add `--reason` to any script of yours that sends tickets to REWORK. Details: [docs/upgrade.md](docs/upgrade.md#0100).
+
 ## 0.9.0
 
 Context transfer over a long project. A review of a project that ran this template for six weeks (340 tickets, 317 handover notes) found that ticket-to-ticket handover worked, and long-horizon context did not: design drift went unnoticed, append-only notes went stale, the board grew to 925 KB, project facts sat in one tool's memory, nothing could be measured, and epic status was wrong. Every fix below is a field or a command that `render-board.mjs` or `ticket.mjs` rejects when it is missing.

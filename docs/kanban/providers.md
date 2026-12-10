@@ -99,6 +99,11 @@ handover note by hand (protocol 6.1). Run `node scripts/kanban/ticket.mjs` witho
 | Index a finding (6.7) | `node scripts/kanban/ticket.mjs finding docs/findings/2026-11-01-apply-paths.md --summary "Applies run over SSO" --agent codex-medium` | anyone |
 | Velocity (6.1) | `node scripts/kanban/ticket.mjs stats [--days 14] [--json]` | anyone |
 | Inspect | `node scripts/kanban/ticket.mjs show TASK-001` | anyone |
+| Run verify_cmd (3.2) | `node scripts/kanban/ticket.mjs verify TASK-001` | worker, coordinator |
+| Hand over as fields (step 9) | `node scripts/kanban/ticket.mjs handover TASK-001 --status REVIEW --json -` (fields in `handovers/_TEMPLATE.md`) | worker |
+| Everything for a review (6.3.2) | `node scripts/kanban/ticket.mjs review-pack TASK-001 [--base develop]` | coordinator |
+| Send back (3.3) | `... review TASK-001 --outcome REWORK --reason tests --body review.md` | coordinator |
+| Archive all that can go (6.6) | `... archive all --agent claude-large --model claude-opus-5-5` | coordinator |
 
 - `--body -` reads the entry body from stdin. `--text "<markdown>"` passes it inline. The body follows `handovers/_TEMPLATE.md`. The script writes the header itself, for example `## PROGRESS · 2026-10-06T14:05:00Z · codex-medium (gpt-6-luna) · REVIEW`.
 - `create <type>` takes `task`, `story`, `epic`, `chore`, or `bug` and picks the next free ID in the width the board uses; `create <ID>` takes a full ID and refuses a used one. New tickets start in `BACKLOG`.
@@ -110,12 +115,21 @@ handover note by hand (protocol 6.1). Run `node scripts/kanban/ticket.mjs` witho
 - Every write stamps the ticket with `updated_at` and `last_actor` (`created_at` on `create`), from the machine clock in ISO 8601 UTC. No command takes a time.
 - Every command runs `render-board.mjs` afterwards. If the board does not validate, the command restores every file it changed and fails. On success it records a hash of each board file it wrote in `docs/kanban/.script-writes.json`, which the git `pre-commit` check compares with the staged files.
 - `--model` must be the model you really run on. Claude Code checks it against the transcript. Other tools rely on the agent's honesty, with the review as a backstop (section 12).
+- `--terse` on any command prints the result line and only what needs attention. Agents should always add it.
+
+### 3.1. The same commands as MCP tools
+
+`scripts/kanban/mcp-server.mjs` serves these commands as MCP tools, for every MCP client, and `scripts/kanban/mcp-setup.mjs` writes the entries for each tool: a `kanban` coordinator entry and a `kanban-worker-<tier>` entry per tier, each with its model fixed (`KANBAN_MODEL`). The agent then passes no `--model`: the entry decides it, and a worker entry refuses a ticket of another tier. Setup, the tools, and what they save: [docs/mcp.md](../mcp.md) in the template, or run `node scripts/kanban/mcp-setup.mjs --help`.
+
+```sh
+node scripts/kanban/mcp-setup.mjs --provider codex --large gpt-6.1-sol --medium gpt-6-luna --small gpt-6-luna
+```
 
 ## 4. Claude Code
 
 Native Claude models need no setup. `init` installs the hooks, the `ticket-worker` subagent, and the default tier map.
 
-- The coordinator runs Opus (`/model opus`). It dispatches `ticket-worker` with `model: "haiku" | "sonnet" | "opus"` for `small`, `medium`, and `large`.
+- The coordinator runs Opus (`/model opus`) and uses the `kanban` MCP tools. It dispatches `ticket-worker-small`, `ticket-worker-medium`, or `ticket-worker-large` (written by `mcp-setup.mjs`): each agent carries its own `kanban-worker` server with its model fixed, and cannot call the coordinator's tools. Without MCP it dispatches `ticket-worker` with `model: "haiku" | "sonnet" | "opus"`.
 - The `worker-delegation.mjs` hook resolves the alias to the real model ID and checks it against `tiers.json`. The protection list is in section 12.
 
 ## 5. Claude Code with other models (LiteLLM, Bedrock, Vertex, gateways)
@@ -165,6 +179,7 @@ Change the board only with node scripts/kanban/ticket.mjs: context, claim, note 
 - The worker must write `docs/kanban/` and run `node`, so the default read-only sandbox is not enough. You choose the sandbox and approval flags, and the coordinator asks you before the first run (protocol 6.3.1).
 - Put the model ID in the prompt, so the worker passes the right `--model` to `ticket.mjs claim`.
 - If Codex is the coordinator, list its model under `large`.
+- MCP: after `mcp-setup.mjs --provider codex ...`, `.codex/config.toml` lists `kanban` and `kanban-worker-<tier>`. Name the tier in the worker prompt ("use the kanban-worker-medium tools"); that entry refuses a ticket of another tier and stamps its own model.
 
 ## 7. Gemini CLI
 
@@ -176,7 +191,7 @@ You are the worker. Follow the Worker Procedure in docs/kanban/protocol.md secti
 Change the board only with node scripts/kanban/ticket.mjs: context, claim, note --type FLAG, finding, handover. Never edit board.json, BOARD.md, or a note by hand."
 ```
 
-List the Gemini model IDs you use in `tiers.json`, for example `"medium": ["gemini-*-flash"]`.
+List the Gemini model IDs you use in `tiers.json`, for example `"medium": ["gemini-*-flash"]`. MCP: `mcp-setup.mjs --provider gemini ...` writes the `kanban` and `kanban-worker-<tier>` entries into `.gemini/settings.json`. Gemini CLI reads the skills from `.agents/skills/`.
 
 ## 8. opencode
 
@@ -194,7 +209,7 @@ opencode reads `AGENTS.md`. `init` adds CodeGraph to `opencode.jsonc`. Define on
 }
 ```
 
-Headless: `opencode run -m openai/gpt-6-luna "<worker prompt>"`.
+Headless: `opencode run -m openai/gpt-6-luna "<worker prompt>"`. MCP: `mcp-setup.mjs --provider opencode ...` writes the `kanban` and `kanban-worker-<tier>` entries into `opencode.jsonc` (by hand when the file has comments; the command prints them). Give each worker agent only its tier's worker tools.
 
 ## 9. Any other agent (Oh My Pi, Aider, Cursor, Copilot, ...)
 

@@ -3,11 +3,12 @@
 // editing board.json, BOARD.md, design.json, or handover notes by hand (protocol 6.1).
 //
 // Worker:
-//   node scripts/kanban/ticket.mjs context  <ID> [--max-chars <n>]
+//   node scripts/kanban/ticket.mjs context  <ID> [--max-chars <n> | --budget <tokens>]
 //   node scripts/kanban/ticket.mjs claim    <ID> --worker <name> --model <model-id> [--out-of-order <reason>]
-//   node scripts/kanban/ticket.mjs handover <ID> --status REVIEW|PAUSED|BLOCKED|ABANDONED [--reason <text>] --body <file|-> | --text <md>
+//   node scripts/kanban/ticket.mjs verify   <ID> [--timeout <seconds>] [--tail <lines>]
+//   node scripts/kanban/ticket.mjs handover <ID> --status REVIEW|PAUSED|BLOCKED|ABANDONED [--reason <text>] --body <file|-> | --text <md> | --json <file|->
 // Coordinator (--model must be listed for "large"):
-//   node scripts/kanban/ticket.mjs create   <TYPE|ID> --title <text> [--parent <ID>] [--points <n>] [--description <text>] --agent <name> --model <model-id>
+//   node scripts/kanban/ticket.mjs create   <TYPE|ID> --title <text> [--parent <ID>] [--points <n>] [--order <n>] [--description <text>] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs groom    <ID> [--points <n>] [--order <n>] [--file <path>]... [--symbol <name>]... [--entry-point <path>]... [--query <q>]...
 //                                           [--acceptance <text>]... [--verify-cmd <cmd>] [--requires <ID>]... [--handover <ID>]...
 //                                           [--design-ref <D-ID>]... | [--design-na <reason>] [--adr <ADR-ID>]... [--design-reviewed <text>]
@@ -18,22 +19,32 @@
 //   node scripts/kanban/ticket.mjs note     <ID> --type GROOMING --edit <n> --body <file|-> | --text <md> [--reason <text>] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs note     <ID> --type GROOMING --delete <n> --reason <text> --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs state    <EPIC|STORY> --agent <name> --model <model-id> --body <file|-> | --text <md>
-//   node scripts/kanban/ticket.mjs review   <ID> --outcome DONE|REWORK --reviewer <name> --model <model-id> --body <file|-> | --text <md>
+//   node scripts/kanban/ticket.mjs review-pack <ID> [--base <git-ref>]
+//   node scripts/kanban/ticket.mjs review   <ID> --outcome DONE|REWORK [--reason acceptance|design|tests|scope|quality|other] --reviewer <name> --model <model-id> --body <file|-> | --text <md>
 //   node scripts/kanban/ticket.mjs close    <EPIC|STORY> --agent <name> --model <model-id> --body <file|-> | --text <md>
-//   node scripts/kanban/ticket.mjs archive  <STORY|ID> --agent <name> --model <model-id>
+//   node scripts/kanban/ticket.mjs archive  <STORY|ID|all> --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs recover  <ID> --coordinator <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs decision new --question <text> --blocks <ID>... [--adr <ADR-ID>] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs decision <DEC-ID> --resolve <the user's answer> --agent <name> --model <model-id>
+//   node scripts/kanban/ticket.mjs decision <DEC-ID> --blocks <ID>... --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs design   <path|all> [--remove] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs element  new|<D-ID> [--title <text>] [--source <path>] [--state planned|built|deferred|deviated] [--adr <ADR-ID>]
 //                                           [--note <text>] [--ticket <ID>]... [--json <file|->] --agent <name> --model <model-id>
 // Anyone:
 //   node scripts/kanban/ticket.mjs note     <TARGET-ID> --type FLAG --from <SOURCE-ID> --agent <name> [--model <model-id>] --summary <text> [--link <ID>|children]... --body <file|-> | --text <md>
-//   node scripts/kanban/ticket.mjs finding  <file> --summary <one line> --agent <name>
+//   node scripts/kanban/ticket.mjs finding  <file> --summary <one line> [--paths <glob>]... --agent <name>
 //   node scripts/kanban/ticket.mjs show     <ID>
 //   node scripts/kanban/ticket.mjs stats    [--days <n>] [--json]
 //
 // --body - and --json - read from stdin. Flags shown with "..." repeat; a repeated list replaces the old one.
+// --terse (any command) prints only the result line and what needs attention: the output agents and the
+// MCP server (scripts/kanban/mcp-server.mjs) use, so a board command costs a few tokens, not a page.
+//
+// verify runs the ticket's verify_cmd, keeps the full log in .kanban/logs/, and prints PASS or FAIL with the
+// failing lines; handover --json REVIEW needs a PASS recorded after the claim. review-pack prints what a
+// reviewer needs in one output: acceptance, the worker's handover, the last verify, the files changed (and
+// those outside the ticket's context.files), open flags. handover --json takes the handover as fields and
+// writes the canonical PROGRESS entry (see docs/kanban/handovers/_TEMPLATE.md for the fields).
 // create picks the next free number for TYPE (task, story, epic, chore, bug) in the width the board uses,
 // or takes a full ID and refuses one that is used, on the board or in the archive. groom sets the grooming
 // fields and the tier the standing rule requires, and moves a BACKLOG ticket to TODO once the Definition of
@@ -78,7 +89,9 @@ import { TIERS, TIERS_FILE, coordinatorMayRun, loadTierModels, modelFitsTier, re
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
-const argv = process.argv.slice(2);
+// --terse is accepted by every command, anywhere on the line.
+const terse = process.argv.includes('--terse');
+const argv = process.argv.slice(2).filter((a) => a !== '--terse');
 const cmd = argv[0];
 // Commands that take no ID.
 const NO_ID = ['stats'];
@@ -94,11 +107,13 @@ const ACTOR = ['agent', 'model'];
 const ENTRY = ['body', 'text'];
 const FLAGS = {
   claim: ['worker', 'model', 'out-of-order'],
-  handover: ['status', 'reason', 'worker', ...ENTRY],
+  handover: ['status', 'reason', 'worker', 'json', ...ENTRY],
   note: ['type', 'agent', 'model', 'from', 'summary', 'edit', 'delete', 'reason', 'supersedes', 'link', ...ENTRY],
-  review: ['outcome', 'reviewer', 'model', ...ENTRY],
+  review: ['outcome', 'reason', 'reviewer', 'model', ...ENTRY],
+  'review-pack': ['base'],
+  verify: ['timeout', 'tail'],
   recover: ['coordinator', 'model'],
-  create: ['title', 'parent', 'points', 'description', ...ACTOR],
+  create: ['title', 'parent', 'points', 'order', 'description', ...ACTOR],
   groom: ['points', 'order', 'file', 'symbol', 'entry-point', 'query', 'acceptance', 'verify-cmd', 'requires', 'handover', 'design-ref', 'design-na', 'adr', 'design-reviewed', 'json', ...ENTRY, ...ACTOR],
   edit: ['set', 'json', 'reason', ...ACTOR],
   status: ['to', 'reason', ...ACTOR],
@@ -108,12 +123,16 @@ const FLAGS = {
   decision: ['question', 'blocks', 'adr', 'resolve', ...ACTOR],
   design: ['remove', ...ACTOR],
   element: ['title', 'source', 'state', 'adr', 'note', 'ticket', 'json', ...ACTOR],
-  finding: ['summary', 'agent', 'model'],
-  context: ['max-chars'],
+  finding: ['summary', 'paths', 'agent', 'model'],
+  context: ['max-chars', 'budget'],
   stats: ['days', 'json'],
   show: [],
 };
-const LISTS = new Set(['file', 'symbol', 'entry-point', 'query', 'acceptance', 'requires', 'handover', 'set', 'supersedes', 'link', 'design-ref', 'adr', 'blocks', 'ticket']);
+const LISTS = new Set(['file', 'symbol', 'entry-point', 'query', 'acceptance', 'requires', 'handover', 'set', 'supersedes', 'link', 'design-ref', 'adr', 'blocks', 'ticket', 'paths']);
+// Why a ticket went back to TODO (review --outcome REWORK --reason). ticket.mjs stats counts them.
+const REWORK_REASONS = ['acceptance', 'design', 'tests', 'scope', 'quality', 'other'];
+// Local, never committed: verify logs and results, MCP usage (installer adds it to .gitignore).
+const LOCAL_DIR = '.kanban';
 // Flags without a value, per command.
 const BOOLS = { design: ['remove'], stats: ['json'] };
 // "decision ... --adr" names one ADR; "groom ... --adr" a list.
@@ -272,10 +291,46 @@ function commit(summary) {
     fail('the board did not validate, so nothing was changed.');
   }
   recordScriptWrites(root, Object.fromEntries([...writes].map(([f, text]) => [rel(f), text])));
+  if (terse) {
+    // The result line, then only what needs attention: the brief lines, and how many warnings there are.
+    console.log(summary);
+    const brief = r.stdout.split(/\r?\n/).filter((l) => l.trim() && !/^BOARD\.md written:/.test(l));
+    if (brief.length) console.log(brief.join('\n'));
+    const warns = r.stderr.split(/\r?\n/).filter((l) => /^warning:/.test(l)).length;
+    if (warns) console.log(`${warns} board warning${warns === 1 ? '' : 's'}; see: node scripts/kanban/render-board.mjs --check`);
+    return;
+  }
   process.stderr.write(r.stderr);
   console.log(summary);
   console.log(r.stdout.trim());
 }
+
+// ---------- local results: verify logs (never committed) ----------
+const verifyRecord = (tid) => path.join(root, LOCAL_DIR, 'verify', `${tid}.json`);
+function readVerify(tid) {
+  try {
+    return JSON.parse(fs.readFileSync(verifyRecord(tid), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+// The text under "**<label>**" (or "### <label>") up to the next section label, or null.
+function sectionText(text, label) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const at = lines.findIndex((l) => new RegExp(`^\\s*(?:#{3,6}\\s*|\\*\\*)${label}\\b`, 'i').test(l));
+  if (at < 0) return null;
+  const end = lines.findIndex((l, i) => i > at && /^\s*(?:#{3,6}\s*|\*\*)[A-Z][^*]*\*\*\s*$|^\s*#{3,6}\s/.test(l));
+  return lines.slice(at + 1, end < 0 ? undefined : end).join('\n').trim() || null;
+}
+// Repository paths and globs: "src/a.js", "src/" or "src" (everything below), "src/**/*.ts".
+const pathRe = (g) =>
+  new RegExp(
+    '^' +
+      g.replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\/$/, '').replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*\*\/|\*\*|\*|\?/g, (m) => ({ '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' })[m]) +
+      '(?:/.*)?$',
+    process.platform === 'win32' ? 'i' : '',
+  );
+const cap = (text, n) => (text.length > n ? `${text.slice(0, n)}\n\n*Cut at ${n} characters.*` : text);
 
 // ---------- design gates (protocol 10) ----------
 const designOn = () => anchorOn(board);
@@ -367,13 +422,69 @@ function linkNote(noteId) {
   return linked.length ? ` Listed in the handovers of ${linked.join(', ')}.` : '';
 }
 
+// Moves closed tickets off the board: the record to the archive file, a stub stays; the note to handovers/archive/.
+function moveToArchive(targets) {
+  for (const x of targets) {
+    const group = Object.keys(GROUPS).find((g) => (board[g] ?? []).some((r) => r.id === x.id));
+    const at = board[group].findIndex((r) => r.id === x.id);
+    const rec = board[group][at];
+    (archive[group] ??= []).push({ ...rec, archived_at: nowIso() });
+    board[group][at] = { ...Object.fromEntries(STUB_FIELDS.filter((k) => rec[k] !== undefined).map((k) => [k, rec[k]])), archived: true };
+    const note = current(notePath(x.id));
+    if (note !== null) {
+      put(archivedNotePath(x.id), note);
+      put(notePath(x.id), null);
+    }
+    dropFlagRows(x.id);
+  }
+  put(archivePath, json(archive, original(archivePath)));
+}
+
 // ---------- commands without a ticket ----------
+// archive all: every closed ticket that can leave the board. A DONE story's closed children go when its STATE
+// has a Digest; closed tickets without a story parent go as they are. Stories without a Digest are listed.
+if (cmd === 'archive' && id.toLowerCase() === 'all') {
+  coordinator('Archiving');
+  const all = tickets(board);
+  const targets = [];
+  const noDigest = [];
+  for (const s of all.filter((x) => x.type === 'story' && x.status === 'DONE' && !x.archived && isContainer(x, all))) {
+    const kids = all.filter((x) => x.parent === s.id && CLOSED.includes(x.status) && !x.archived && !isContainer(x, all));
+    if (!kids.length) continue;
+    const digest = digestLines(parseNote(current(notePath(s.id)) ?? '').state?.body ?? '');
+    if (!digest?.length || digest.length > DIGEST_MAX_LINES) noDigest.push(s.id);
+    else targets.push(...kids);
+  }
+  const storyParent = (x) => all.find((p) => p.id === x.parent)?.type === 'story';
+  targets.push(...all.filter((x) => CLOSED.includes(x.status) && !x.archived && !isContainer(x, all) && x.type !== 'epic' && !storyParent(x)));
+  const why = noDigest.length ? ` Not archived, no Digest in the STATE block (write one with ticket.mjs state <ID>): ${noDigest.slice(0, 8).join(', ')}${noDigest.length > 8 ? `, and ${noDigest.length - 8} more` : ''}.` : '';
+  if (!targets.length) fail(`nothing to archive.${why}`);
+  moveToArchive(targets);
+  saveBoard();
+  commit(`${targets.length} ticket${targets.length === 1 ? '' : 's'} archived. Records: ${ARCHIVE_FILE}. Notes: ${ARCHIVE_NOTE_DIR}/.${why}`);
+  process.exit(0);
+}
+
 if (cmd === 'stats') {
   const all = tickets(board);
   const since = opts.days ? new Date(Date.now() - Number(opts.days) * 86_400_000).toISOString() : undefined;
   if (opts.days && !(Number(opts.days) > 0)) fail('--days needs a positive number.');
   const v = velocity(all, { since });
-  if (opts.json) console.log(JSON.stringify(v, null, 2));
+  // MCP usage (scripts/kanban/mcp-server.mjs logs every call locally): what the board tools cost in context.
+  let usage = null;
+  try {
+    const calls = fs.readFileSync(path.join(root, LOCAL_DIR, 'usage.jsonl'), 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)).filter((c) => !since || c.at >= since);
+    const byTool = {};
+    for (const c of calls) {
+      const g = (byTool[c.tool] ??= { calls: 0, out_chars: 0, errors: 0 });
+      g.calls++;
+      g.out_chars += c.out ?? 0;
+      if (!c.ok) g.errors++;
+    }
+    const out = calls.reduce((n, c) => n + (c.out ?? 0), 0);
+    usage = { calls: calls.length, out_chars: out, approx_tokens: Math.round(out / 4), by_tool: byTool };
+  } catch {}
+  if (opts.json) console.log(JSON.stringify({ ...v, ...(usage ? { mcp_usage: usage } : {}) }, null, 2));
   else {
     const row = (name, g) => `${name.padEnd(8)}${String(g.tickets).padStart(8)}${String(g.points).padStart(8)}${String(g.points_per_day ?? '-').padStart(12)}${String(g.cycle_hours_median ?? '-').padStart(18)}${(g.rework_rate === null ? '-' : `${g.rework_rate}% (${g.reworks})`).padStart(16)}`;
     console.log(`Velocity${opts.days ? `, last ${opts.days} days` : ''} (leaf tickets that are DONE)`);
@@ -383,6 +494,12 @@ if (cmd === 'stats') {
     console.log(`\nPoints per day: points done over the ${v.all.days} calendar day(s) from the first start to the last close.`);
     console.log(`Cycle time: started_at (first claim) to done_at, median, over ${v.all.cycle_measured} ticket(s) with a recorded claim. Tickets backfilled from notes have no claim time and are left out.`);
     console.log(`Rework rate: tickets sent back by review at least once; the number of REWORK reviews is in brackets.`);
+    const reasons = Object.entries(v.all.rework_reasons).sort((a, b) => b[1] - a[1]);
+    console.log(`Rework reasons: ${reasons.length ? reasons.map(([r, n]) => `${r} ${n}`).join(', ') : 'none recorded'}${v.all.reworks > reasons.reduce((n, [, c]) => n + c, 0) ? ' (older reworks have no reason)' : ''}.`);
+    if (usage?.calls) {
+      const top = Object.entries(usage.by_tool).sort((a, b) => b[1].out_chars - a[1].out_chars).slice(0, 6);
+      console.log(`\nMCP board tools on this machine: ${usage.calls} calls returned ${usage.out_chars} characters (about ${usage.approx_tokens} tokens). Largest: ${top.map(([n, g]) => `${n} ${g.calls}× ${g.out_chars}`).join(', ')}.`);
+    }
   }
   process.exit(0);
 }
@@ -419,7 +536,7 @@ if (cmd === 'create') {
     description: opts.description ?? null,
     status: 'BACKLOG',
     points: opts.points === undefined ? null : points(opts.points),
-    order: null,
+    order: opts.order === undefined ? null : Number.isFinite(Number(opts.order)) ? Number(opts.order) : fail(`--order must be a number, not "${opts.order}".`),
     parent: parent?.id ?? null,
     children: [],
     requires: [],
@@ -445,6 +562,7 @@ if (cmd === 'create') {
     done_by: null,
     done_by_model: null,
     rework_count: 0,
+    rework_reasons: [],
   };
   (board[Object.keys(GROUPS).find((g) => GROUPS[g] === type)] ??= []).push(rec);
   if (rec.points !== null) rec.model = requiredTier(typedOf(rec));
@@ -471,6 +589,15 @@ if (cmd === 'decision') {
     board.decisions_pending.push(dec);
     saveBoard();
     commit(`${dec.id} waits on the user and blocks ${dec.blocks.join(', ')}. Resolve it with: ticket.mjs decision ${dec.id} --resolve "<the user's answer>" ...`);
+  } else if (opts.blocks && !opts.resolve) {
+    // A ticket split or regroomed: the decision now blocks other tickets.
+    const dec = board.decisions_pending.find((d) => d.id === id.toUpperCase());
+    if (!dec) fail(`${id} is not in decisions_pending.`);
+    for (const b of opts.blocks) if (!findTicket(board, b)) fail(`--blocks ${b} is not on the board.`);
+    const was = dec.blocks ?? [];
+    dec.blocks = opts.blocks;
+    saveBoard();
+    commit(`${dec.id} now blocks ${dec.blocks.join(', ')} (was ${was.join(', ') || 'nothing'}).`);
   } else {
     need('resolve');
     const dec = board.decisions_pending.find((d) => d.id === id.toUpperCase());
@@ -604,7 +731,9 @@ if (cmd === 'finding') {
   const before = current(knowledgePath) ?? `# Project Knowledge\n\nOne line per finding in \`${knowledgeDir}/\`. Required reading before grooming and before work (protocol 6.7).\nAdd a line with \`node scripts/kanban/ticket.mjs finding <file> --summary "<one line>" --agent <name>\`.\n\n`;
   const nl = eol(before);
   const link = path.posix.relative(path.posix.dirname(KNOWLEDGE_FILE), file);
-  const line = `- [${path.posix.basename(file)}](${link}): ${opts.summary.trim().replace(/\s+/g, ' ')}`;
+  // --paths: the files the finding applies to. context --budget gives a worker only the findings for its files.
+  const paths = (opts.paths ?? []).map((p) => p.replace(/\\/g, '/').trim()).filter(Boolean);
+  const line = `- [${path.posix.basename(file)}](${link}): ${opts.summary.trim().replace(/\s+/g, ' ')}${paths.length ? ` (paths: ${paths.join(', ')})` : ''}`;
   const lines = before.replace(/\s*$/, '').split(/\r?\n/);
   const at = lines.findIndex((l) => l.includes(`](${link})`));
   if (at >= 0) lines[at] = line;
@@ -677,7 +806,11 @@ switch (cmd) {
 
   // The worker's whole reading pack in one bounded output (protocol 6.3).
   case 'context': {
-    const max = Number(opts['max-chars'] ?? 60_000);
+    // --budget <tokens>: about 4 characters a token. It also keeps only the findings and digests that matter here.
+    const budget = opts.budget === undefined ? null : Number(opts.budget);
+    if (budget !== null && !(budget >= 500)) fail('--budget needs a number of tokens, 500 or more.');
+    if (budget !== null && opts['max-chars'] !== undefined) fail('use --budget or --max-chars, not both.');
+    const max = budget !== null ? budget * 4 : Number(opts['max-chars'] ?? 60_000);
     if (!(max >= 2000)) fail('--max-chars needs a number of 2000 or more.');
     const full = t.archived ? Object.keys(GROUPS).flatMap((g) => archive[g] ?? []).find((x) => x.id === id) ?? t : t;
     const chain = [];
@@ -698,7 +831,21 @@ switch (cmd) {
     }
     const knowledge = current(knowledgePath);
     const knowledgeAt = out.length;
-    if (knowledge?.trim()) out.push(`## Knowledge index (${KNOWLEDGE_FILE})`, '', ...knowledge.split(/\r?\n/).filter((l) => /^\s*[-*]\s/.test(l)), '', 'Open a finding when its line touches your work.', '');
+    let findings = (knowledge ?? '').split(/\r?\n/).filter((l) => /^\s*[-*]\s/.test(l));
+    let otherFindings = 0;
+    if (budget !== null) {
+      // A finding is relevant when its "(paths: ...)" covers a file of the ticket, or its line names a file,
+      // symbol, or ticket of this work. The others are counted, not printed.
+      const files = [...(full.context?.files ?? []), ...(full.context?.entry_points ?? [])].map((f) => f.replace(/\\/g, '/'));
+      const words = [...files, ...files.map((f) => path.posix.basename(f)), ...(full.context?.symbols ?? []), id, ...chain.map((p) => p.id), ...(full.requires ?? [])].filter((w) => String(w).length > 3);
+      const relevant = (l) => {
+        const globs = l.match(/\(paths: ([^)]*)\)\s*$/)?.[1].split(',').map((s) => s.trim()).filter(Boolean) ?? [];
+        return globs.some((g) => files.some((f) => pathRe(g).test(f) || pathRe(f).test(g.replace(/\*.*$/, '')))) || words.some((w) => l.includes(w));
+      };
+      otherFindings = findings.filter((l) => !relevant(l)).length;
+      findings = findings.filter(relevant);
+    }
+    if (findings.length || otherFindings) out.push(`## Knowledge index (${KNOWLEDGE_FILE})`, '', ...findings, ...(otherFindings ? [`- *${otherFindings} other finding${otherFindings === 1 ? '' : 's'} do not name this ticket's files; read ${KNOWLEDGE_FILE} if your work turns out to touch them.*`] : []), '', 'Open a finding when its line touches your work.', '');
     const knowledgeEnd = out.length;
     for (const p of chain) {
       const st = parseNote(readNote(root, p.id) ?? '').state;
@@ -718,7 +865,10 @@ switch (cmd) {
     }
     const reqs = (full.requires ?? []).map((r) => {
       const last = parseNote(readNote(root, r) ?? '').entries.filter((e) => e.type === 'PROGRESS' && !e.mark).at(-1);
-      return `### ${r} (${findTicket(board, r)?.status ?? 'unknown'}): last PROGRESS entry\n\n${last ? `*${last.header.replace(/^##\s*/, '')}*\n\n${last.body}` : '*None.*'}\n`;
+      // With a budget, a structured handover gives its Summary; the full entry stays one file away.
+      const summary = budget !== null && last ? sectionText(last.body, 'Summary') : null;
+      const text = summary ? `${summary}\n\n*Summary only. The full entry: ${HANDOVER_DIR}/${r}.md*` : last?.body;
+      return `### ${r} (${findTicket(board, r)?.status ?? 'unknown'}): last PROGRESS entry\n\n${last ? `*${last.header.replace(/^##\s*/, '')}*\n\n${text}` : '*None.*'}\n`;
     });
     const fixed = () => out.join('\n').length + reqs.join('\n').length + 200;
     // Bound the output: drop the oldest inherited entries first, then the knowledge index.
@@ -741,6 +891,82 @@ switch (cmd) {
     break;
   }
 
+  // Runs verify_cmd once, keeps the whole log on disk, and prints only what an agent needs (protocol 3.2, 3.3).
+  case 'verify': {
+    if (isCont) fail(`${id} has children; verify its tasks.`);
+    if (!t.verify_cmd) fail(`${id} has no verify_cmd. The coordinator grooms one (protocol 3.1).`);
+    const timeout = Number(opts.timeout ?? 1800);
+    const tail = Number(opts.tail ?? 30);
+    if (!(timeout > 0) || !(tail >= 0)) fail('--timeout needs seconds above 0, and --tail a number of lines.');
+    const startedAt = Date.now();
+    const r = spawnSync(t.verify_cmd, { cwd: root, shell: true, encoding: 'utf8', timeout: timeout * 1000, maxBuffer: 256 * 1024 * 1024, env: process.env, windowsHide: true });
+    const secs = Math.round((Date.now() - startedAt) / 100) / 10;
+    const at = nowIso();
+    const output = [r.stdout, r.stderr].filter((s) => s && s.trim()).join('\n');
+    const timedOut = r.error?.code === 'ETIMEDOUT';
+    const ok = r.status === 0 && !r.error;
+    const lines = output.split(/\r?\n/);
+    const FAILING = /(?:^|\s)(?:not ok\b|FAIL(?:ED|URE|S)?\b|✗|✖|×|\w*Error:|AssertionError|error TS\d+|npm ERR!|panicked at|Traceback)/;
+    const SUMMARY = /\b\d+\s+(?:passed|passing|failed|failing|tests?|suites?|skipped|pending|todo)\b|^#\s*(?:tests|pass|fail|suites)\b/i;
+    const failing = ok ? [] : [...new Set(lines.filter((l) => FAILING.test(l)).map((l) => l.trim().slice(0, 200)))].slice(0, 20);
+    const logRel = `${LOCAL_DIR}/logs/${id}-${at.replace(/[-:]/g, '')}.log`;
+    fs.mkdirSync(path.join(root, LOCAL_DIR, 'logs'), { recursive: true });
+    fs.mkdirSync(path.dirname(verifyRecord(id)), { recursive: true });
+    fs.writeFileSync(path.join(root, logRel), `$ ${t.verify_cmd}\n# ${id} at ${at}, exit ${r.status ?? r.signal ?? r.error?.code}, ${secs}s (stdout, then stderr)\n\n${output}\n`);
+    const record = { id, cmd: t.verify_cmd, ok, exit: r.status ?? null, timed_out: timedOut, at, seconds: secs, log: logRel, failing };
+    fs.writeFileSync(verifyRecord(id), JSON.stringify(record, null, 2) + '\n');
+    const out = [`${id} verify ${ok ? 'PASS' : 'FAIL'}${ok ? '' : timedOut ? ` (timed out after ${timeout}s)` : ` (exit ${r.status ?? r.error?.code ?? r.signal})`} in ${secs}s: ${t.verify_cmd}`];
+    if (ok) out.push(...lines.filter((l) => SUMMARY.test(l)).slice(-5).map((l) => `  ${l.trim()}`));
+    else {
+      if (failing.length) out.push('Failing lines:', ...failing.map((l) => `  ${l}`));
+      if (tail) out.push(`Last ${tail} lines:`, ...lines.filter((l) => l.trim()).slice(-tail).map((l) => `  ${l.slice(0, 300)}`));
+    }
+    out.push(`Full log: ${logRel}`);
+    console.log(out.join('\n'));
+    if (!ok) process.exitCode = 1;
+    break;
+  }
+
+  // What the coordinator needs to review a ticket, in one output (protocol 3.3, 6.3.2).
+  case 'review-pack': {
+    const all = tickets(board);
+    const out = [`# Review pack: ${id} ${t.title ?? ''}`, '', `${t.status}, tier ${tier}, ${t.points ?? '?'} pts, ${t.rework_count ?? 0} rework${t.rework_count === 1 ? '' : 's'}${t.rework_reasons?.length ? ` (${t.rework_reasons.join(', ')})` : ''}${t.done_by ? `, delivered by ${t.done_by}${t.done_by_model ? ` (${t.done_by_model})` : ''}` : ''}.`, ''];
+    if (isCont) {
+      const kids = kidsOf(id);
+      out.push('## Children', '', ...kids.map((k) => `- ${k.id} ${k.status}: ${k.title ?? ''}`), '', t.status === 'REVIEW' ? `Every child is closed. Close it with: ticket.mjs close ${id} (Design and Knowledge lines).` : 'Not every child is closed yet.');
+      console.log(out.join('\n'));
+      break;
+    }
+    out.push('## Acceptance', '', ...(t.acceptance ?? []).map((a, i) => `${i + 1}. ${a}`), '');
+    const last = parseNote(readNote(root, id) ?? '').entries.filter((e) => e.type === 'PROGRESS' && !e.mark).at(-1);
+    out.push('## Handover', '', last ? `*${last.header.replace(/^##\s*/, '')}*\n\n${cap(last.body, 8000)}` : '*No PROGRESS entry yet.*', '');
+    const v = readVerify(id);
+    const claimedAt = (t.claims ?? []).at(-1)?.claimed_at ?? t.claimed_at;
+    out.push('## Verify', '', v ? `Last run on this machine: ${v.ok ? 'PASS' : 'FAIL'} at ${v.at}${claimedAt && v.at < claimedAt ? ', before the last claim' : ''}, ${v.seconds}s. Log: ${v.log}` : 'No run recorded on this machine.', `Rerun it before DONE (protocol 3.3): ticket.mjs verify ${id}`, '');
+    // Files changed in the working tree (workers do not commit), and on the branch since --base.
+    const git = (...a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+    const changed = new Set();
+    for (const l of (git('status', '--porcelain=v1', '-uall').stdout ?? '').split(/\r?\n/).filter(Boolean)) changed.add(l.slice(3).split(' -> ').pop().replace(/^"|"$/g, ''));
+    if (opts.base) {
+      const r = git('diff', '--name-only', `${opts.base}...HEAD`);
+      if (r.status !== 0) fail(`--base ${opts.base}: ${r.stderr.trim()}`);
+      for (const f of r.stdout.split(/\r?\n/).filter(Boolean)) changed.add(f);
+    }
+    const scope = [...(t.context?.files ?? []), ...(t.context?.entry_points ?? [])].map(pathRe);
+    const files = [...changed].filter((f) => !f.startsWith('docs/kanban/') && !f.startsWith(`${LOCAL_DIR}/`)).sort();
+    const outside = files.filter((f) => !scope.some((re) => re.test(f)));
+    out.push(`## Files changed (${files.length}${outside.length ? `, ${outside.length} outside context.files` : ''})`, '');
+    out.push(...(files.length ? files.map((f) => `- ${f}${outside.includes(f) ? '  ← outside the ticket\'s context.files' : ''}`) : ['*None in the working tree.*']), '');
+    const flags = (current(flagIndex) ?? '').split(/\r?\n/).filter((l) => new RegExp(`^\\|\\s*\`?${id}\`?\\s*\\|`).test(l));
+    if (flags.length) out.push(`## Open flags (${flags.length}); the handover must address each`, '', ...flags, '');
+    if (refsOf(t).length || t.design?.na) out.push('## Design', '', ...(t.design?.na ? [`No design element: ${t.design.na}`] : refsOf(t).map((r) => `- ${r} ${elementsById.get(r)?.title ?? '(not in the ledger)'}: ${elementsById.get(r)?.source ?? ''}`)), '', 'The DONE review needs a **Design** line (protocol 10.6).', '');
+    const active = all.filter((x) => x.status === 'IN_PROGRESS' && !isContainer(x, all) && x.id !== id);
+    if (active.length) out.push(`Also IN_PROGRESS: ${active.map((x) => x.id).join(', ')}; their edits may be in the files above.`, '');
+    out.push(`Next: ticket.mjs review ${id} --outcome DONE, or --outcome REWORK --reason ${REWORK_REASONS.join('|')}.`);
+    console.log(out.join('\n'));
+    break;
+  }
+
   case 'claim': {
     need('worker', 'model');
     if (isCont) fail(`${id} is a ${typed.type} with children: its tasks are claimed, not the ${typed.type}. When every child is closed, the coordinator closes it with: ticket.mjs close ${id} (protocol 4.1).`);
@@ -748,8 +974,10 @@ switch (cmd) {
     const notDone = (t.requires ?? []).filter((r) => findTicket(board, r)?.status !== 'DONE');
     if (notDone.length) fail(`${id} requires ${notDone.join(', ')}, which are not DONE (protocol 6.5 step 2).`);
     const all = tickets(board);
-    const other = all.find((x) => x.status === 'IN_PROGRESS' && !isContainer(x, all));
-    if (other) fail(`${other.id} is already IN_PROGRESS (by ${other.assignee ?? 'none'}). Ask the user whether to PAUSE or ABANDON it (protocol 5.2).`);
+    // At most wip_limit tickets IN_PROGRESS on the whole board (default 1; only the user changes it).
+    const others = all.filter((x) => x.status === 'IN_PROGRESS' && !isContainer(x, all));
+    const wipLimit = Number.isInteger(board.wip_limit) && board.wip_limit > 0 ? board.wip_limit : 1;
+    if (others.length >= wipLimit) fail(`${others.map((x) => `${x.id} (by ${x.assignee ?? 'none'})`).join(', ')} already IN_PROGRESS (wip_limit ${wipLimit}). Ask the user whether to PAUSE or ABANDON one (protocol 5.2).`);
     // Design drift gates (protocol 10.4, 10.5) and the user's open decisions (protocol 5.4).
     const gates = userGates(t);
     if (gates.length) fail(`${id} cannot be claimed yet:\n- ${gates.join('\n- ')}\nStop and report this; do not work around it.`);
@@ -788,6 +1016,7 @@ switch (cmd) {
     if (t.status !== 'IN_PROGRESS' || isCont) fail(`${id} is ${t.status}; only an IN_PROGRESS ticket is handed over.`);
     if (opts.worker && opts.worker !== t.assignee) fail(`${id} is claimed by ${t.assignee}, not ${opts.worker}.`);
     if (status === 'BLOCKED' && !opts.reason) fail('BLOCKED needs --reason (protocol 5).');
+    if (opts.json) bodyText = structuredHandover(status);
     // Design check (protocol 10.6): the worker compares the result with the design, in writing.
     if (status === 'REVIEW' && designOn() && !hasLabel(body(), 'Design check')) {
       fail(`a REVIEW handover needs a "**Design check**" section: for each design element in design.refs, how the result matches its source file, or "not applicable" with the design.na reason (protocol 10.6).`);
@@ -897,6 +1126,10 @@ switch (cmd) {
     if (!['DONE', 'REWORK'].includes(outcome)) fail('--outcome must be DONE or REWORK.');
     if (isCont) fail(`${id} has children; close it with: ticket.mjs close ${id} (protocol 4.1).`);
     if (t.status !== 'REVIEW') fail(`${id} is ${t.status}; only a REVIEW ticket is reviewed.`);
+    // Why a ticket goes back, so stats can say which cause to fix at grooming.
+    const reason = opts.reason?.toLowerCase();
+    if (outcome === 'REWORK' && !REWORK_REASONS.includes(reason ?? '')) fail(`REWORK needs --reason ${REWORK_REASONS.join('|')}: what the work missed. ticket.mjs stats counts them.`);
+    if (outcome === 'DONE' && opts.reason) fail('--reason goes with --outcome REWORK.');
     const actor = coordinator('Review', opts.reviewer);
     if (outcome === 'DONE') {
       // Design line (protocol 10.6), and for a story the Knowledge line and the epic STATE (6.7, 6.2.1).
@@ -908,12 +1141,15 @@ switch (cmd) {
         epicStateGate(t, typed);
       }
     }
-    appendEntry(id, formatHeader('REVIEW', `${opts.reviewer} (${opts.model})`, outcome), body());
+    appendEntry(id, formatHeader('REVIEW', `${opts.reviewer} (${opts.model})`, outcome), outcome === 'REWORK' ? `**Rework reason:** ${reason}\n\n${body()}` : body());
     t.status = outcome === 'DONE' ? 'DONE' : 'TODO';
     if (outcome === 'DONE') {
       t.done_at = nowIso();
       dropFlagRows(id);
-    } else t.rework_count = (t.rework_count ?? 0) + 1;
+    } else {
+      t.rework_count = (t.rework_count ?? 0) + 1;
+      t.rework_reasons = [...(t.rework_reasons ?? []), reason];
+    }
     stamp(t, actor);
     saveBoard();
     if (outcome === 'DONE') markBuilt();
@@ -963,20 +1199,7 @@ switch (cmd) {
       if (findTicket(board, t.parent ?? '') && typedOf(findTicket(board, t.parent)).type === 'story') fail(`${id} belongs to ${t.parent}. Archive the story instead: ticket.mjs archive ${t.parent}`);
       targets = [typed];
     }
-    for (const x of targets) {
-      const group = Object.keys(GROUPS).find((g) => (board[g] ?? []).some((r) => r.id === x.id));
-      const at = board[group].findIndex((r) => r.id === x.id);
-      const rec = board[group][at];
-      (archive[group] ??= []).push({ ...rec, archived_at: nowIso() });
-      board[group][at] = { ...Object.fromEntries(STUB_FIELDS.filter((k) => rec[k] !== undefined).map((k) => [k, rec[k]])), archived: true };
-      const note = current(notePath(x.id));
-      if (note !== null) {
-        put(archivedNotePath(x.id), note);
-        put(notePath(x.id), null);
-      }
-      dropFlagRows(x.id);
-    }
-    put(archivePath, json(archive, original(archivePath)));
+    moveToArchive(targets);
     saveBoard();
     commit(`${targets.length} ticket${targets.length === 1 ? '' : 's'} archived (${targets.map((x) => x.id).join(', ')}). Records: ${ARCHIVE_FILE}. Notes: ${ARCHIVE_NOTE_DIR}/.`);
     break;
@@ -1105,6 +1328,11 @@ switch (cmd) {
         summary = `${id} groomed and moved to TODO (tier ${t.model}).`;
       }
     } else if (isCont) summary = `${id} groomed. Its status and points follow its children (protocol 4.1).`;
+    // Acceptance that postpones part of the work passes review against itself. Name the ticket or ADR that owns it.
+    const POSTPONES = /\b(later|for now|not (?:yet )?(?:shown|built|done|included)|placeholder|tbd|no ticket yet|follow-?up|out of scope)\b/i;
+    const owner = /\b[A-Z]+-\d+\b|\bADR\b/;
+    const vague = (t.acceptance ?? []).map((a, i) => [i + 1, a]).filter(([, a]) => POSTPONES.test(a) && !owner.test(a));
+    if (vague.length) summary += `\nWarning: acceptance that postpones work without naming the ticket or ADR that owns it (protocol 3.1):\n${vague.map(([n, a]) => `- ${n}. ${a}`).join('\n')}`;
     saveBoard();
     commit(summary);
     break;
@@ -1216,6 +1444,48 @@ switch (cmd) {
     commit(`${id} is ${to}.`);
     break;
   }
+}
+
+// handover --json: the handover as fields; the PROGRESS entry is written from them, the same for every agent.
+// A REVIEW handover needs every acceptance item met, a verify PASS recorded since the claim (ticket.mjs verify),
+// "choices_made" (what the ticket did not say and what was chosen; [] for none), and "design_check" when the
+// board declares design sources (protocol 3.2, 10.6).
+function structuredHandover(status) {
+  if (hasBody()) fail('use --json, or --body/--text, not both.');
+  const h = readJson(opts.json);
+  const FIELDS = ['summary', 'files_changed', 'acceptance', 'design_check', 'choices_made', 'questions', 'flags_addressed', 'notes'];
+  for (const k of Object.keys(h)) if (!FIELDS.includes(k)) fail(`handover --json takes ${FIELDS.join(', ')}; "${k}" is not one of them.`);
+  if (typeof h.summary !== 'string' || !h.summary.trim()) fail('the handover needs "summary": what was done, in a few lines. Later tickets read it.');
+  const list = (k) => (h[k] == null ? [] : Array.isArray(h[k]) && h[k].every((x) => typeof x === 'string') ? h[k] : fail(`"${k}" must be a list of strings.`));
+  const want = t.acceptance ?? [];
+  const acc = h.acceptance ?? [];
+  if (!Array.isArray(acc) || !acc.every((a) => a && typeof a === 'object' && typeof a.met === 'boolean')) fail('"acceptance" is a list of { "met": true|false, "evidence": "<how you know>" }, one per acceptance item of the ticket, in its order.');
+  const v = readVerify(id);
+  const claimedAt = (t.claims ?? []).at(-1)?.claimed_at ?? t.claimed_at ?? '';
+  if (status === 'REVIEW') {
+    if (acc.length !== want.length) fail(`the ticket has ${want.length} acceptance item${want.length === 1 ? '' : 's'}; "acceptance" has ${acc.length}. Give one { "met", "evidence" } per item, in order.`);
+    const unmet = acc.map((a, i) => (a.met && String(a.evidence ?? '').trim() ? null : i + 1)).filter(Boolean);
+    if (unmet.length) fail(`acceptance item${unmet.length === 1 ? '' : 's'} ${unmet.join(', ')} ${unmet.length === 1 ? 'is' : 'are'} not met or have no evidence. A ticket enters REVIEW only when every item is met (protocol 3.2); otherwise hand over BLOCKED with the reason.`);
+    if (!v || !v.ok || v.at < claimedAt) fail(`REVIEW needs a verify PASS since the claim. Run: node scripts/kanban/ticket.mjs verify ${id}${v && !v.ok ? ` (the last run failed: ${v.log})` : ''}`);
+    if (!Array.isArray(h.choices_made)) fail('a REVIEW handover needs "choices_made": each thing the ticket did not say and what you chose, or [] when there were none. A gap in look, wording, or behavior is a question, not a choice.');
+    if (designOn() && !(typeof h.design_check === 'string' && h.design_check.trim())) fail('a REVIEW handover needs "design_check": for each design element in design.refs, how the result matches its source file (protocol 10.6).');
+  }
+  const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+  const bullets = (items, none) => (items.length ? items.map((x) => `- ${x}`) : [none]);
+  const out = ['**Summary**', h.summary.trim(), ''];
+  out.push('**Files changed**', ...bullets(list('files_changed'), 'None.'), '');
+  if (acc.length) {
+    out.push('**Acceptance**', '| # | Criterion | Met | Evidence |', '|---|---|---|---|');
+    acc.forEach((a, i) => out.push(`| ${i + 1} | ${cell(want[i] ?? '(not in the ticket)')} | ${a.met ? 'yes' : 'no'} | ${cell(a.evidence)} |`));
+    out.push('');
+  }
+  out.push('**Verify**', v && v.at >= claimedAt ? `\`${v.cmd}\`: ${v.ok ? 'PASS' : 'FAIL'} at ${v.at}, ${v.seconds}s (ticket.mjs verify; log ${v.log} on the worker's machine).` : 'Not run since the claim.', '');
+  if (typeof h.design_check === 'string' && h.design_check.trim()) out.push('**Design check**', h.design_check.trim(), '');
+  if (h.choices_made !== undefined) out.push('**Choices I made**', ...bullets(list('choices_made'), 'None.'), '');
+  if (list('questions').length) out.push('**Questions for the user**', ...bullets(list('questions')), '');
+  if (list('flags_addressed').length) out.push('**Flags addressed**', ...bullets(list('flags_addressed')), '');
+  if (typeof h.notes === 'string' && h.notes.trim()) out.push('**Notes**', h.notes.trim(), '');
+  return out.join('\n').trim();
 }
 
 function STATUSES_OPEN() {

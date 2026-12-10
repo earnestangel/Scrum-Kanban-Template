@@ -1,7 +1,32 @@
 {
   "permissions": {
     "allow": [
-      "mcp__codegraph__*"
+      "mcp__codegraph__*",
+      "mcp__kanban__kanban_brief",
+      "mcp__kanban__kanban_show",
+      "mcp__kanban__kanban_context",
+      "mcp__kanban__kanban_protocol",
+      "mcp__kanban__kanban_stats",
+      "mcp__kanban__kanban_review_pack",
+      "mcp__kanban__kanban_create",
+      "mcp__kanban__kanban_groom",
+      "mcp__kanban__kanban_edit",
+      "mcp__kanban__kanban_status",
+      "mcp__kanban__kanban_note",
+      "mcp__kanban__kanban_state",
+      "mcp__kanban__kanban_review",
+      "mcp__kanban__kanban_close",
+      "mcp__kanban__kanban_archive",
+      "mcp__kanban__kanban_decision",
+      "mcp__kanban__kanban_flag",
+      "mcp__kanban__kanban_finding",
+      "mcp__kanban-worker__kanban_show",
+      "mcp__kanban-worker__kanban_context",
+      "mcp__kanban-worker__kanban_claim",
+      "mcp__kanban-worker__kanban_handover",
+      "mcp__kanban-worker__kanban_flag",
+      "mcp__kanban-worker__kanban_finding",
+      "mcp__kanban-worker__kanban_protocol"
     ]
   },
   "hooks": {
@@ -26,7 +51,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "matcher": "Agent|Task|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__kanban__.*|mcp__kanban-worker__.*",
         "hooks": [
           {
             "type": "command",

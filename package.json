@@ -1,7 +1,7 @@
 {
   "name": "scrum-kanban-template",
-  "version": "0.9.0",
-  "description": "Scrum Kanban workflow for AI coding agents: one coordinator grooms tickets, one worker at a time executes them. Works with Claude, Gemini, Codex, opencode, and any model through a user-owned tier map.",
+  "version": "0.10.0",
+  "description": "Scrum Kanban workflow for AI coding agents: one coordinator grooms tickets, workers on cheaper model tiers execute them, every board change through one script or its MCP server. Works with Claude, Gemini, Codex, opencode, and any model through a user-owned tier map.",
   "type": "module",
   "bin": {
     "scrum-kanban": "bin/scrum-kanban.mjs"
@@ -9,6 +9,7 @@
   "files": [
     "bin/",
     "scripts/",
+    "skills/",
     "docs/kanban/protocol.md",
     "docs/kanban/board.json",
     "docs/kanban/tiers.json",

@@ -33,7 +33,7 @@ The installer merges into your files. It does not replace them:
 | `docs/kanban/tiers.json` | Created with the Claude defaults if missing. After that it is yours; nothing overwrites it. |
 | `docs/kanban/KNOWLEDGE.md` | Created if missing, with one line per file in your findings folder. After that, `ticket.mjs finding` maintains it. |
 | `handovers/HANDOVERS.md`, `.github/workflows/kanban-board.yml` | Created only if missing. Never overwritten. |
-| `docs/kanban/protocol.md`, `docs/kanban/providers.md`, `handovers/_TEMPLATE.md`, `.claude/agents/ticket-worker.md`, `scripts/` | Owned by the template. Replaced on upgrade, so do not edit them. Template files that a later version removes are deleted on upgrade. The list is saved as `owned` in `.scrum-kanban.json`. |
+| `docs/kanban/protocol.md`, `docs/kanban/providers.md`, `handovers/_TEMPLATE.md`, `.claude/agents/ticket-worker.md`, `scripts/`, `.claude/skills/kanban-*`, `.agents/skills/kanban-*` | Owned by the template. Replaced on upgrade, so do not edit them. Template files that a later version removes are deleted on upgrade. The list is saved as `owned` in `.scrum-kanban.json`. |
 | `core.hooksPath` | Set to `scripts/git-hooks` only if no other hook manager (Husky, lefthook, pre-commit, or a custom `core.hooksPath`) is present. Otherwise the installer tells you which hooks to call. |
 
 Files it cannot merge safely (for example an `opencode.jsonc` with comments) are listed as `manual` steps.
@@ -47,6 +47,7 @@ Files it cannot merge safely (for example an `opencode.jsonc` with comments) are
 | `--no-codegraph` | Skip CodeGraph: no MCP configs, no CodeGraph hooks, no CodeGraph rules. |
 | `--no-git-hooks` | Do not set `core.hooksPath`. |
 | `--no-ci` | Do not add the GitHub Actions board check. |
+| `--no-mcp` | Do not write the board's MCP server entries (`.mcp.json` `kanban`, `.claude/agents/ticket-worker-<tier>.md`, ...). Run `node scripts/kanban/mcp-setup.mjs` later to add them ([mcp.md](mcp.md)). |
 
 Choices are saved in `.scrum-kanban.json`. Commit that file; `upgrade` reads it.
 
