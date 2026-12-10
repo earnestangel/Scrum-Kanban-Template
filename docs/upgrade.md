@@ -29,6 +29,10 @@ To upgrade from a local clone of the template (for example a branch that is not 
 
 `upgrade` never touches your tickets' own fields, `tier_override`, or your text outside the marked blocks.
 
+## 0.10.1
+
+`npx github:earnestangel/Scrum-Kanban-Template upgrade`. Nothing else to do. If you already upgraded to 0.10.0 and lost sections you had written inside the `AGENTS.md` block, restore them from git (`git show <commit before the upgrade>:AGENTS.md`) and put them below `<!-- scrum-kanban:end -->`.
+
 ## 0.10.0
 
 1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`, then `doctor`.

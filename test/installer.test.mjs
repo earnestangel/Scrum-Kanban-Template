@@ -52,3 +52,30 @@ test('upgrade backfills created_at, updated_at, last_actor, and claims on a 0.7 
   const again = installer('upgrade');
   assert.doesNotMatch(again.stdout, /migrate/);
 });
+
+test('upgrade keeps the project sections that sit inside the AGENTS.md block', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kanban-install-'));
+  const git = (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+  const installer = (...a) => spawnSync(process.execPath, [path.join(REPO, 'bin/scrum-kanban.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  git('init', '-q');
+  assert.equal(installer('init', '--no-codegraph', '--no-ci', '--no-mcp').status, 0);
+  const file = path.join(dir, 'AGENTS.md');
+  // A 0.9 block, as a project had it: template sections plus two of its own (1.8, and 2.1 under the catalog).
+  const old = [
+    '# My project', '', '<!-- scrum-kanban:start -->', '## Scrum Kanban Governance & Standing Operating Rules', '', '### 1.1. Agent Invariants', '- old rule', '',
+    '### 1.7. Git & PRs', '- old git', '', '### 1.8. Frontend Follows the Mockup', 'The mockup is the acceptance.', '- A dedicated ticket.', '', '---', '',
+    '## 2. Documentation Catalog', '- docs/kanban/protocol.md', '', '### 2.1 Project Documentations', '- docs/README.md: read first.', '', '<!-- scrum-kanban:end -->', '', '## Notes', 'Mine.', '',
+  ].join('\n');
+  fs.writeFileSync(file, old);
+  const r = installer('upgrade');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /your own sections were inside the template block and are now below it, unchanged: 1\.8\. Frontend Follows the Mockup; 2\.1 Project Documentations/);
+  const text = fs.readFileSync(file, 'utf8');
+  const [inside, after] = text.split('<!-- scrum-kanban:end -->');
+  assert.doesNotMatch(inside, /Frontend Follows|old rule/);
+  assert.match(after, /^\n\n### 1\.8\. Frontend Follows the Mockup\nThe mockup is the acceptance\.\n- A dedicated ticket\.\n\n### 2\.1 Project Documentations\n- docs\/README\.md: read first\.\n/);
+  assert.match(after, /## Notes\nMine\./);
+  // A second upgrade finds nothing of the project's inside the block.
+  assert.doesNotMatch(installer('upgrade').stdout, /your own sections/);
+  assert.equal(fs.readFileSync(file, 'utf8').match(/Frontend Follows/g).length, 1);
+});

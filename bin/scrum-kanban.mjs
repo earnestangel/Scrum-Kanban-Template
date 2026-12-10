@@ -141,6 +141,32 @@ function migrateBoard() {
 }
 
 const between = (text, start, end) => text.slice(text.indexOf(start) + start.length, text.indexOf(end));
+
+// Every heading the AGENTS.md block has had in a released version. A section in a project's block whose
+// heading is not one of these, nor in the new block, was written by the project: upgrade keeps it below the
+// block instead of replacing it (in 0.10.0 such sections were lost).
+const TEMPLATE_HEADINGS = [
+  'Scrum Kanban Governance & Standing Operating Rules', '1.1. Agent Invariants', '1.1. Roles', '1.2. Roles', '1.2. Roles and tools',
+  '1.2. WIP Limit', '1.2. WIP Limits', '1.3. Grooming', '1.3. WIP Limit & Escalation', '1.3. WIP, escalation, session start',
+  '1.4. Definitions (protocol section 3)', '1.4. Grooming, Review, Done', '1.4. Handover Notes', '1.5. Board Files', '1.5. Board files',
+  '1.5. Handover Notes', '1.6. Board Files', '1.6. Git & PRs', '1.7. Git & PRs', '2. Documentation Catalog',
+];
+const HEADING = /^(#{2,3})\s+(.+?)\s*$/;
+// The project's own sections inside an old block: [{ heading, text }], each up to the next heading of its level or higher.
+function projectSections(oldBody, newBody) {
+  const known = new Set([...TEMPLATE_HEADINGS, ...newBody.split(/\r?\n/).map((l) => l.match(HEADING)?.[2]).filter(Boolean)]);
+  const lines = oldBody.replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(HEADING);
+    if (!m || known.has(m[2])) continue;
+    let end = i + 1;
+    while (end < lines.length && !((lines[end].match(HEADING)?.[1].length ?? 9) <= m[1].length)) end++;
+    out.push({ heading: m[2], text: lines.slice(i, end).join('\n').replace(/\n+(?:---\s*)?\s*$/, '') });
+    i = end - 1;
+  }
+  return out;
+}
 const withBranch = (branch) => (s) => s.replaceAll('`develop`', `\`${branch}\``);
 
 function install(isUpgrade) {
@@ -186,7 +212,17 @@ function install(isUpgrade) {
   // block is replaced, or added when the file does not import AGENTS.md yet.
   const agents = read(src('AGENTS.md'));
   if (!self) {
-    upsertBlock('AGENTS.md', BLOCK_START, BLOCK_END, branch(between(agents, BLOCK_START, BLOCK_END)));
+    const newBlock = branch(between(agents, BLOCK_START, BLOCK_END));
+    const before = read(dest('AGENTS.md')) ?? '';
+    const own = before.includes(BLOCK_START) && before.includes(BLOCK_END) ? projectSections(between(before, BLOCK_START, BLOCK_END), newBlock) : [];
+    upsertBlock('AGENTS.md', BLOCK_START, BLOCK_END, newBlock);
+    if (own.length) {
+      // Put them right after the block, where they keep their place in the file.
+      const text = read(dest('AGENTS.md')) ?? before.replace(new RegExp(`${BLOCK_START}[\\s\\S]*?${BLOCK_END}`), `${BLOCK_START}\n${newBlock.trim()}\n${BLOCK_END}`);
+      const at = text.indexOf(BLOCK_END) + BLOCK_END.length;
+      write('AGENTS.md', `${text.slice(0, at)}\n\n${own.map((s) => s.text).join('\n\n')}\n${text.slice(at).replace(/^\s*\n/, '\n')}`, 'merge');
+      manual.push(`AGENTS.md: your own sections were inside the template block and are now below it, unchanged: ${own.map((s) => s.heading).join('; ')}. Edits to template sections inside the block are replaced; git diff AGENTS.md shows them.`);
+    }
     if (cfg.codegraph) upsertBlock('AGENTS.md', CG_START, CG_END, between(agents, CG_START, CG_END), { onlyIfMissing: true });
     for (const rel of ['CLAUDE.md', 'GEMINI.md']) {
       const text = read(dest(rel));
