@@ -16,6 +16,8 @@
 // Never overwrites project data: tickets, handover notes, and your own text outside the marked blocks in
 // AGENTS.md, CLAUDE.md, and GEMINI.md stay as they are. board.json gets schema updates in place (scripts/kanban/migrate.mjs).
 // docs/kanban/tiers.json (which models count as each tier) is created once and then belongs to the user.
+// docs/kanban/team.json (the developers who vote on decision cards and approve story proof) is created once from
+// git config (user.name, user.email, and an SSH user.signingkey when git signs with SSH), then belongs to the team.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCRIPT_WRITES_FILE, isGuarded, recordScriptWrites } from '../scripts/kanban/board-lib.mjs';
 import { TIERS, aliasForTier, loadTierModels, modelFitsTier, resolveClaudeAlias } from '../scripts/kanban/tier-policy.mjs';
+import { TEAM_FILE, loadTeam } from '../scripts/kanban/vote-lib.mjs';
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PKG = JSON.parse(fs.readFileSync(path.join(SRC, 'package.json'), 'utf8'));
@@ -169,6 +172,30 @@ function projectSections(oldBody, newBody) {
 }
 const withBranch = (branch) => (s) => s.replaceAll('`develop`', `\`${branch}\``);
 
+// The first roster: the developer running the install, from git config.
+function firstTeam() {
+  const cfgOf = (k) => git('-C', DEST, 'config', '--get', k).stdout.trim();
+  const name = cfgOf('user.name') || 'developer';
+  const email = cfgOf('user.email') || null;
+  const id = ((email ?? '').split('@')[0] || name).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '') || 'developer';
+  let key = null;
+  const sk = cfgOf('user.signingkey');
+  if (cfgOf('gpg.format') === 'ssh' && sk) {
+    if (sk.startsWith('key::')) key = sk.slice(5).trim();
+    else {
+      const file = sk.replace(/^~(?=[\\/])/, process.env.HOME ?? process.env.USERPROFILE ?? '~');
+      for (const f of [file.endsWith('.pub') ? file : `${file}.pub`, file]) {
+        const text = read(f)?.trim();
+        if (text && /^(ssh-|ecdsa-|sk-)/.test(text)) {
+          key = text.split(/\s+/).slice(0, 2).join(' ');
+          break;
+        }
+      }
+    }
+  }
+  return { developers: [{ id, name, ...(email ? { email } : {}), ...(key ? { key } : {}) }], product_owner: id, vote_deadline_hours: 72, signing: key ? 'ssh' : 'none' };
+}
+
 function install(isUpgrade) {
   const saved = JSON.parse(read(dest(CONFIG_FILE)) ?? '{}');
   if (isUpgrade && !saved.version) {
@@ -205,7 +232,16 @@ function install(isUpgrade) {
   copyOnce('docs/kanban/board.json');
   copyOnce('docs/kanban/tiers.json');
   copyOnce('docs/kanban/handovers/HANDOVERS.md');
-  if (cfg.ci) copyOnce('.github/workflows/kanban-board.yml');
+  if (!self && !fs.existsSync(dest(TEAM_FILE))) {
+    const team = firstTeam();
+    write(TEAM_FILE, JSON.stringify(team, null, 2) + '\n', 'create');
+    manual.push(`${TEAM_FILE}: you are its one developer ("${team.developers[0].id}"), so your vote decides every card. Add your teammates (id, name, email, SSH public key) and name the product owner, who breaks ties.${team.signing === 'none' ? ' Votes are not signed yet: give each developer an SSH "key" and set "signing": "ssh", so no agent can vote (docs/voting-and-proof.md in the template).' : ''}`);
+  }
+  if (cfg.ci) {
+    const wf = read(dest('.github/workflows/kanban-board.yml'));
+    if (wf === null) copyOnce('.github/workflows/kanban-board.yml');
+    else if (!self && !wf.includes('precommit-check.mjs --ci')) manual.push('.github/workflows/kanban-board.yml: add the merge check of the developers\' decisions, as in the template\'s copy: node scripts/kanban/precommit-check.mjs --ci origin/${{ github.base_ref }} (with fetch-depth: 0). Jenkins and others: docs/voting-and-proof.md in the template.');
+  }
 
   // Agent instructions: one marked block in AGENTS.md; CLAUDE.md and GEMINI.md import it.
   // A new CLAUDE.md/GEMINI.md is just "@AGENTS.md". An existing one keeps its own text: its marked
@@ -355,6 +391,13 @@ function doctor() {
   if (cfg?.mcp?.enabled !== false && fs.existsSync(dest('scripts/kanban/mcp-setup.mjs'))) {
     const m = spawnSync(process.execPath, [dest('scripts/kanban/mcp-setup.mjs'), '--check'], { cwd: DEST, encoding: 'utf8' });
     ok(m.status === 0, `MCP entries ${m.status === 0 ? 'up to date' : 'missing or out of date'}: ${m.stdout.split('\n')[0].replace(/^\[check\]\s*/, '')}`, 'Run: node scripts/kanban/mcp-setup.mjs (other tools: --provider codex|gemini|opencode|vscode --large <model> --medium <model> --small <model>)');
+  }
+  const team = loadTeam(DEST);
+  ok(team.exists && !team.problem, `${TEAM_FILE}: ${!team.exists ? 'missing' : team.problem ?? `${team.developers.length} developer${team.developers.length === 1 ? '' : 's'}, product owner ${team.product_owner}, votes ${team.signing === 'ssh' ? 'signed' : 'NOT signed'}`}`, team.exists ? `Fix ${TEAM_FILE}: ${team.problem}` : 'Run upgrade: it creates it from git config.');
+  if (team.exists && !team.problem) {
+    ok(team.signing === 'ssh', `decision votes are ${team.signing === 'ssh' ? 'signed with SSH keys' : 'not signed'}`, 'Without signatures an agent could write a vote file. Give each developer an SSH public "key" and set "signing": "ssh".');
+    const sk = spawnSync('ssh-keygen', ['-Y', 'sign', '-?'], { encoding: 'utf8' });
+    ok(team.signing !== 'ssh' || !sk.error, 'ssh-keygen is available to sign and verify votes', 'Install OpenSSH 8.1 or later (Git for Windows ships it).');
   }
   const r = spawnSync(process.execPath, [dest('scripts/kanban/render-board.mjs'), '--check'], { encoding: 'utf8' });
   ok(r.status === 0, `board check: ${(r.stdout || r.stderr).trim().split('\n').pop()}`, 'Fix the errors above, then run: node scripts/kanban/render-board.mjs');

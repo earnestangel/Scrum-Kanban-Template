@@ -11,17 +11,19 @@ The tools below are the `kanban` MCP server. Without MCP, each one is a `node sc
 
 ## Session start
 
-1. `kanban_brief` (`render-board.mjs --check`). Tell the user what waits on them before new work.
-2. A ticket `IN_PROGRESS` that this session did not claim: ask the user whether its agent is still running. If not, `ticket.mjs recover <ID>` (protocol 5.3).
+1. `kanban_brief` (`render-board.mjs --check`). Tell the user what waits on them before new work: open decision cards, cards that passed, story proof waiting on approval.
+2. A card that passed: `kanban_decision` with `apply`. A story whose proof has changes requested: `kanban_proof_status` turns them into tasks; groom them.
+3. A ticket `IN_PROGRESS` that this session did not claim: ask the user whether its agent is still running. If not, `ticket.mjs recover <ID>` (protocol 5.3).
 
 ## Groom (protocol 3)
 
 1. `kanban_create` the ticket, under its story. `order` says what goes first; `requires` only for a real dependency.
 2. Explore the code once (CodeGraph first). Check every constant and default you write against the code.
 3. `kanban_groom` in one call: `points` (Fibonacci; 13+ is split), `files`, `symbols`, `codegraph_queries`, `acceptance` (observable results, each one checkable), `verify_cmd`, `requires`, `design_refs` or `design_na` once the board has design sources, and `note` (the GROOMING entry: approach, traps, what you checked). The tier follows the standing rule; you never pick it.
-4. The answer says what is still missing. Acceptance that postpones work ("later", "for now", "placeholder") names the ticket or ADR that owns it.
-5. A story's shared touch points (registries, shared lists) go into its first task; later tasks list disjoint files.
-6. A gap in the design (look, wording, interaction) is a question for the user: `kanban_decision` with action `new`. Never design it yourself.
+4. A story with screens or flows gets a `proof_cmd`: the command that runs its UAT scenarios (Playwright: a screenshot per acceptance step, video, trace) into `$KANBAN_PROOF_DIR` (protocol 11.5).
+5. The answer says what is still missing. Acceptance that postpones work ("later", "for now", "placeholder") names the ticket or ADR that owns it.
+6. A story's shared touch points (registries, shared lists) go into its first task; later tasks list disjoint files.
+7. A gap in the design (look, wording, interaction) is a question for the developers: `kanban_ask` with the options and a short analysis of each. Never design it yourself. An ADR to accept, a changed design source, or a tier change is a card too (`kanban_decision` with `new`); only a passed card, applied, makes the change (protocol 11).
 
 ## Dispatch (protocol 6.3.1)
 
@@ -38,11 +40,13 @@ The tools below are the `kanban` MCP server. Without MCP, each one is a `node sc
 ## Close a story or epic (protocol 4.1, 6.2.1, 6.7)
 
 1. `kanban_state` for the epic first (what is true now), and a **Digest** in the story's STATE before it is archived.
-2. `kanban_close` with a **Knowledge** line (findings written, or `none`) and a **Design** line.
-3. Stop and ask the user before commit, push, or PR. Then `kanban_archive` (`all` keeps the board small).
+2. A story with a `proof_cmd`: `kanban_submit_proof` once every ticket is DONE, then `kanban_proof_status` until the developers approved it. Changes requested become tasks under the story; submit again once they are DONE.
+3. `kanban_close` with a **Knowledge** line (findings written, or `none`) and a **Design** line.
+4. Stop and ask the user before commit, push, or PR. Then `kanban_archive` (`all` keeps the board small).
 
 ## Never
 
 - Edit board files or notes by hand; every change goes through the tools or `ticket.mjs`.
-- Write `tier_override` or `docs/kanban/tiers.json`, accept an ADR, or set a `KANBAN_*` switch: those are the user's.
+- Write `tier_override` or `docs/kanban/tiers.json`, accept an ADR, or set a `KANBAN_*` switch: a passed card does the first three, the user the last.
+- Vote, sign, approve proof, or touch `docs/kanban/votes/`, `docs/kanban/proof/`, `docs/kanban/team.json`: only the developers, on the web board.
 - Set the status or points of an epic or of a story with children: they follow the children.

@@ -8,7 +8,7 @@
 //
 // What it does:
 // - Schema: "$schema" and "_ticket_template" follow this version; missing top-level keys get their defaults
-//   (design_sources [], adr, knowledge, decisions_pending [], size_limit_kb); legacy WIP keys are removed.
+//   (design_sources [], adr, knowledge, decisions_pending [], proof, size_limit_kb); legacy WIP keys are removed.
 //   "adr.dir" and "knowledge.dir" are set to the folder the project already has, when one is found.
 // - Tiers: provider model names become tiers; open tickets get the tier the standing rule requires.
 // - Stamps (0.8): created_at, updated_at, last_actor, claims, from the dated entries of each note.
@@ -85,6 +85,8 @@ const schema = () => ({
   adr: { dir: firstDir(['docs/adr', 'docs/adrs', 'docs/decisions', 'docs/architecture/decisions', 'doc/adr', 'adr'], 'docs/adr') },
   knowledge: { dir: firstDir(['docs/findings', 'docs/knowledge'], 'docs/findings') },
   decisions_pending: [],
+  // Story proof (protocol 11.5): required makes every story need an approved proof run to close.
+  proof: { required: false, runner: 'local', ci_cmd: null, dir: 'test-results' },
   _ticket_template: TICKET_TEMPLATE,
   ...Object.fromEntries(Object.keys(GROUPS).map((g) => [g, []])),
 });

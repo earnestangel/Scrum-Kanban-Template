@@ -15,6 +15,7 @@ What keeps a long project on course:
 | Nothing can be measured | `started_at`, `done_at`, `done_by`, `rework_count`, and `ticket.mjs stats`. |
 | Status goes stale | Epic and story status and points are derived from their children; one `decisions_pending` list says what waits on you. |
 | The process eats the context | **MCP server and skills** (0.10): one tool call per board step with a one-line answer, a token-budgeted context pack, verify output reduced to the failing lines, structured handovers, a review pack, and procedures that load only when needed. |
+| Agents decide what people should, and nobody checks the result | **Decision votes and story proof** (0.11): questions, ADRs, design changes, and tier changes are decision cards the developers vote on, on the web board, with signed votes (consensus, then majority after the deadline, then the product owner). Each story can carry Playwright screenshots and recordings that the developers approve. Commits are never blocked; the merge check in CI is the gate. |
 
 ## Quick start
 
@@ -55,6 +56,7 @@ node scripts/kanban/board-server.mjs --open    # web board, http://127.0.0.1:447
 | Know what each Claude Code hook, git hook, and CI check enforces | [docs/hooks.md](docs/hooks.md) |
 | Use the web board | [docs/web-board.md](docs/web-board.md) |
 | Give agents the board as MCP tools, set up each AI tool, and cut token cost | [docs/mcp.md](docs/mcp.md) |
+| Set up the team, vote on decisions, prove stories, and add the merge check | [docs/voting-and-proof.md](docs/voting-and-proof.md) |
 | Use another tool or model (LiteLLM, Bedrock, Codex, Gemini, opencode); user switches | [docs/kanban/providers.md](docs/kanban/providers.md) |
 | Read the rules agents follow | [AGENTS.md](AGENTS.md), [docs/kanban/protocol.md](docs/kanban/protocol.md) |
 | Change the template itself | [docs/contributing.md](docs/contributing.md) |

@@ -79,3 +79,25 @@ test('upgrade keeps the project sections that sit inside the AGENTS.md block', (
   assert.doesNotMatch(installer('upgrade').stdout, /your own sections/);
   assert.equal(fs.readFileSync(file, 'utf8').match(/Frontend Follows/g).length, 1);
 });
+
+test('init writes docs/kanban/team.json from git config; an SSH signing key turns signed votes on; upgrade keeps it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kanban-install-'));
+  const git = (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+  const installer = (...a) => spawnSync(process.execPath, [path.join(REPO, 'bin/scrum-kanban.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  git('init', '-q');
+  git('config', 'user.email', 'Dana.Lee@example.com');
+  git('config', 'user.name', 'Dana Lee');
+  const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv3c2V0dGVzdGtleWZvcnRoZXRlYW1yb3N0ZXI dana@laptop';
+  fs.writeFileSync(path.join(dir, 'signing.pub'), `${pub}\n`);
+  git('config', 'gpg.format', 'ssh');
+  git('config', 'user.signingkey', path.join(dir, 'signing.pub'));
+  const r = installer('init', '--no-codegraph', '--no-mcp');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const team = JSON.parse(fs.readFileSync(path.join(dir, 'docs/kanban/team.json'), 'utf8'));
+  assert.deepEqual(team, { developers: [{ id: 'dana.lee', name: 'Dana Lee', email: 'Dana.Lee@example.com', key: pub.split(' ').slice(0, 2).join(' ') }], product_owner: 'dana.lee', vote_deadline_hours: 72, signing: 'ssh' });
+  assert.match(r.stdout, /manual\s+docs\/kanban\/team\.json: you are its one developer \("dana\.lee"\)/);
+  assert.match(fs.readFileSync(path.join(dir, '.github/workflows/kanban-board.yml'), 'utf8'), /precommit-check\.mjs --ci/);
+  fs.writeFileSync(path.join(dir, 'docs/kanban/team.json'), JSON.stringify({ ...team, product_owner: 'dana.lee', vote_deadline_hours: 24 }, null, 2));
+  assert.equal(installer('upgrade', '--no-codegraph', '--no-mcp').status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'docs/kanban/team.json'), 'utf8')).vote_deadline_hours, 24, 'the team owns it after init');
+});

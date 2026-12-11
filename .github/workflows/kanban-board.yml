@@ -1,8 +1,10 @@
 name: Kanban board
 
+# The board validates, and on a pull request the merge check: every ADR accepted, tier changed, or design
+# source taken in the change has a decision card the developers passed with their signed votes
+# (docs/kanban/team.json, docs/kanban/votes/; protocol 11). Make "Kanban board / check" a required check.
 on:
   pull_request:
-    paths: ['docs/kanban/**']
   push:
     paths: ['docs/kanban/**']
 
@@ -11,7 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - run: node scripts/kanban/render-board.mjs --check
+      - name: Developers' decisions
+        if: github.event_name == 'pull_request'
+        run: node scripts/kanban/precommit-check.mjs --ci "origin/${{ github.base_ref }}"

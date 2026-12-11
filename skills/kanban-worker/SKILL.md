@@ -14,7 +14,7 @@ Your tools come from the `kanban-worker` server (in Claude Code, the `ticket-wor
 1. `kanban_context` with the ticket ID. Read it top to bottom. If it says the ticket waits on the user, stop and report.
 2. `kanban_claim`. Do nothing for the ticket before it succeeds. If it refuses (another tier, a user decision, an ADR that is not accepted, a changed design file, lane order), stop and report the message. Do not work around it.
 3. When `.codegraph/` exists, run every `context.codegraph_queries` with `codegraph_explore` before any other code search. Read only the line ranges you change.
-4. Implement exactly the acceptance items, in the ticket's `context.files`. A gap in look, wording, or behavior is a question for the user, never a choice you make.
+4. Implement exactly the acceptance items, in the ticket's `context.files`. A gap in look, wording, or behavior is a question for the developers, never a choice you make: `kanban_ask` with the options and a short analysis of each, then hand over `BLOCKED`.
 5. `kanban_verify` until it passes. Never weaken, skip, or delete a test to make it pass.
 6. `kanban_handover` with status `REVIEW`:
    - `summary`: what was done, a few lines (later tickets read it);
@@ -39,6 +39,7 @@ node scripts/kanban/ticket.mjs handover <ID> --status REVIEW --json - --terse   
 ## Never
 
 - Edit `docs/kanban/board.json`, `BOARD.md`, `design.json`, or a handover note by hand.
-- Run coordinator commands (create, groom, edit, status, review, close, archive, decision, state, design, element).
+- Run coordinator commands (create, groom, edit, status, review, close, archive, decision --apply, proof, state, design, element). Asking (`kanban_ask`) and reading a card (`kanban_decision_status`) are yours.
+- Vote, sign a vote, or write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `docs/kanban/team.json`.
 - Commit, push, or open a PR.
 - Set `KANBAN_INLINE`, `KANBAN_DELEGATE`, or any `KANBAN_ALLOW_*` switch, or edit `docs/kanban/tiers.json`.

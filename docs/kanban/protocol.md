@@ -41,13 +41,14 @@ These are hard lines. `AGENTS.md` repeats them, so every provider loads them.
 - Search code before running the ticket's `context.codegraph_queries`, when `.codegraph/` exists (section 7).
 - Commit, push, or open PRs without the user's confirmation. Workers never do.
 - Execute a ticket on a model tier other than the ticket's `model`, unless the user approved it for that ticket (section 6.3.1).
-- Set a ticket's `model` to a tier other than the standing tier rule requires, write a `tier_override`, or edit `docs/kanban/tiers.json` (section 1.2). Only the user does.
+- Set a ticket's `model` to a tier other than the standing tier rule requires, write a `tier_override`, or edit `docs/kanban/tiers.json` (section 1.2). A tier changes only by a tier card the developers passed (section 11.2), or by the user on a board without `team.json`.
 - Pass a `--model` to `ticket.mjs` other than the model it really runs on, or set the user switches `KANBAN_INLINE`, `KANBAN_ALLOW_TIER_EDIT`, `KANBAN_ALLOW_MANUAL_EDIT`, or `KANBAN_DELEGATE` ([providers.md section 11](providers.md#11-user-switches)).
 - Edit `board.json`, `board-archive.json`, `design.json`, `BOARD.md`, or a handover note by hand, with any tool or shell command. Every board change goes through `scripts/kanban/ticket.mjs`, which stamps it with the time, agent, role, model, and tier (section 6.1).
 - Write a time into the board or a note. All times come from `ticket.mjs`, which reads the machine clock (section 6.1).
 - Groom, review, or update the board as coordinator on a model not listed for `large` in `tiers.json` (section 1.1).
 - Set the status or the points of an epic, or of a story that has children. They are derived (section 4.1).
-- Build something other than the design, or leave part of it out, without an ADR the user accepted (section 10.4). Set an ADR to accepted, or set `KANBAN_ALLOW_ADR_ACCEPT`. Only the user accepts an ADR.
+- Build something other than the design, or leave part of it out, without an accepted ADR (section 10.4). Set an ADR to accepted, or set `KANBAN_ALLOW_ADR_ACCEPT`. An ADR is accepted by the developers' vote (section 11), or by the user on a board without `team.json`.
+- Vote, sign a vote, or write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `docs/kanban/team.json`. Only the developers vote, on the web board (section 11.4). A gap in a ticket or the design is a question for them (`kanban_ask`), never a choice.
 - Keep a project fact only in a provider's private memory. Project facts go into the findings folder and `KNOWLEDGE.md` (section 6.7). Provider memory holds the user's preferences only.
 
 **The coordinator MUST NOT:**
@@ -140,6 +141,7 @@ The coordinator sets `DONE` only when all of these are true:
 - It checked each `acceptance` item against the diff.
 - When the board declares design sources: it compared the result with the design sources of the ticket's `design.refs`, and its `REVIEW` entry has a **Design** line that says what it compared and the result (section 10.6). `ticket.mjs review` refuses a `DONE` body without it.
 - For a Story, and when it closes a Story or an Epic with `ticket.mjs close`: the entry has a **Knowledge** line that names the findings written for it, or says `none` (section 6.7), and the epic's `STATE` block was refreshed since the last Story under it closed (section 6.2.1).
+- For a Story with a `proof_cmd` (every Story when `proof.required` is on): the developers approved its latest proof run (section 11.5). `ticket.mjs close` refuses it before.
 - It appended a `## REVIEW · <date> · <coordinator> · DONE` entry (section 6.2).
 - It removed this ticket's rows from `HANDOVERS.md`.
 - `BOARD.md` is rendered.
@@ -228,7 +230,7 @@ A worker can die while it holds the only `IN_PROGRESS` slot: a crash, a closed t
 5. Tells the user what the brief lists as waiting on them, before it starts new work.
 
 ### 5.4. What waits on the user
-`decisions_pending` in `board.json` is the one list of open questions for the user. A question in a handover note is not on the list, so nobody finds it later.
+`decisions_pending` in `board.json` is the one list of open questions for the user. A question in a handover note is not on the list, so nobody finds it later. With `docs/kanban/team.json`, each entry is a decision card the developers vote on, and the rules of section 11 replace the answer steps below.
 
 - The coordinator adds an entry with `ticket.mjs decision new --question "<text>" --blocks <ID>... [--adr <ADR-ID>]`. Every entry names at least one ticket it blocks.
 - `ticket.mjs claim` refuses a ticket that an entry blocks. An entry that blocks a Story or an Epic blocks every ticket under it.
@@ -267,7 +269,7 @@ A note file is a log under one rewritable `STATE` block (section 6.2.1). Agents 
 | `REVIEW` | Coordinator | When it reviews a `REVIEW` ticket | `verify_cmd` rerun result, acceptance checklist, and the outcome `DONE` or `REWORK` with issues. |
 | `FLAG` | Any agent | Any time it finds something that affects **another** ticket | What was found, where (file:line), and why it matters to that ticket. |
 | `AMEND` | Coordinator, through `ticket.mjs` | On `edit`, `status`, and a grooming entry `--edit` or `--delete` | What changed (old and new values, or the old entry text), and the reason. The header ends in `EDITED`, `DELETED`, or the new status. |
-| `DECISION` | Coordinator, through `ticket.mjs decision --resolve` | When the user answers an entry of `decisions_pending` | The question and the user's answer. The header ends in `RESOLVED`. |
+| `DECISION` | Coordinator, through `ticket.mjs decision --apply` (`--resolve` on a board without `team.json`) | When a decision card passed (section 11), or the user answered an entry of `decisions_pending` | The question, the outcome and how it passed, the votes and comments. The header ends in `RESOLVED`. |
 
 **Superseding an entry.** When a later decision makes a `GROOMING` or `FLAG` entry wrong (for example an ADR brings into scope what the epic's first entry put out of scope), the coordinator writes the new entry with `ticket.mjs note <ID> --type GROOMING --supersedes [<NOTE-ID>#]<n>`. `<n>` is the entry's number in its note (`show <ID>` lists them); `<NOTE-ID>#` names another note. The old entry keeps its text; its header becomes `## GROOMING (SUPERSEDED) · …` and a line under it names the entry that replaced it. `PROGRESS`, `REVIEW`, and `AMEND` entries are history and are never superseded.
 
@@ -461,19 +463,89 @@ The anchor is **opt-in per board**. It is off until `design_sources` in `board.j
 - When the anchor is turned on for a board that has groomed tickets, they are marked `design.pending`. They do not break the board, but `claim`, `review`, and `close` refuse them until the coordinator gives each one its link.
 
 ### 10.4. Deviation gate and ADRs
-- Not building the design as drawn needs an **ADR** (architecture decision record) whose status is accepted. **Only the user accepts an ADR.** An agent writes it with the status Proposed and adds an entry to `decisions_pending` (section 5.4).
+- Not building the design as drawn needs an **ADR** (architecture decision record) whose status is accepted. **Only the developers accept an ADR**, by an `adr` card (section 11.2); on a board without `team.json`, only the user. An agent writes it with the status Proposed and raises the card: `ticket.mjs decision new --kind adr --adr <ADR-ID>`.
 - While the ADR is Proposed, the ledger row stays `planned`. `render-board.mjs` rejects a `deferred` or `deviated` row whose ADR is not accepted.
 - A ticket depends on an ADR when its `adrs` field names it (`groom --adr <ADR-ID>`) or a ledger row in its `design.refs` names it. `ticket.mjs claim` refuses the ticket until every such ADR is accepted. This check works with or without declared design sources.
 - `board.json` says where ADRs are and how to read them: `"adr": { "dir": "docs/adr", "status_pattern": "<regular expression with one capture group>", "accepted": ["Accepted"] }`. Without `status_pattern`, the first word of these forms is read: `| Status | Accepted |`, `Status: Accepted`, `**Status:** Accepted`, and a `## Status` heading with the word on the next line. An ADR ID is the number or name at the start of the file name: `0016`, `ADR-0016`, and `16` all name `0016-lambda-relays.md`.
-- The git `pre-commit` check rejects a staged change that sets an ADR to an accepted status, unless the user commits with `KANBAN_ALLOW_ADR_ACCEPT=1`. Agents never set it.
+- A passed `adr` card, applied, sets the status. An ADR set to accepted without one fails the merge check (section 11.6). On a board without `team.json`, the git `pre-commit` check rejects a staged change that sets an ADR to an accepted status, unless the user commits with `KANBAN_ALLOW_ADR_ACCEPT=1`. Agents never set it.
 - The session brief and `BOARD.md` list every ADR that is not accepted and the tickets that wait for it.
 
 ### 10.5. Source change alarm
 - When a design file changes, its hash no longer matches. `render-board.mjs --check` (session start, `pre-commit`, CI) fails and lists every open ticket that references the file through the ledger. Inside a `ticket.mjs` command the same finding is a warning, so a worker can still hand over; but `claim` refuses a ticket that references the changed file.
-- The coordinator reads what changed, then runs `node scripts/kanban/ticket.mjs design <path>` (or `design all`). It records the new hash and marks every open ticket that references the file `design.stale`.
+- The coordinator reads what changed, then runs `node scripts/kanban/ticket.mjs design <path>` (or `design all`). With `team.json` this raises a `design` card, and while it is open the changed file is not an error in the session brief; once the developers passed it, `decision <DEC-ID> --apply` records the new hash. Without `team.json` the command records it at once. Either way, every open ticket that references the file is marked `design.stale`.
 - A stale ticket cannot be claimed, reviewed `DONE`, or closed. The coordinator regrooms it against the new version, then clears the mark with `ticket.mjs groom <ID> --design-reviewed "<what changed for this ticket, or why nothing did>"`. The text goes into an `AMEND` entry.
 
 ### 10.6. Design check at handover and review
 - **Worker.** The `PROGRESS · … · REVIEW` body has a **Design check** section: for each element in `design.refs`, the source file it opened and how the result matches it; or "not applicable" with the `design.na` reason. `ticket.mjs handover --status REVIEW` refuses a body without the section.
 - **Coordinator.** The `REVIEW · … · DONE` body, and the body of `close`, has a **Design** line: what it compared with which source, and the result. `ticket.mjs review` and `close` refuse a body without it.
 - A mismatch is not accepted in review. It is `REWORK`, or a Proposed ADR and an entry in `decisions_pending`.
+
+---
+
+## 11. Decisions and Story Proof
+
+The developers decide what no agent decides: the answer to a question, an ADR, a changed design source, a tier, and whether a story is accepted. They decide on the web board, by vote. For an agent each of these is one tool call: it asks, or submits, and reads the outcome. It never votes, signs, or handles the proof run itself.
+
+### 11.1. The team
+`docs/kanban/team.json` lists the developers who vote. Only the developers edit it; agents never do.
+
+```json
+{
+  "developers": [
+    { "id": "alice", "name": "Alice", "email": "alice@example.com", "key": "ssh-ed25519 AAAA..." },
+    { "id": "bob", "name": "Bob", "email": "bob@example.com", "key": "ssh-ed25519 AAAA..." }
+  ],
+  "product_owner": "alice",
+  "vote_deadline_hours": 72,
+  "signing": "ssh"
+}
+```
+
+- `id` names the developer in votes. `email` (or `name`) matches their `git config user.email` (or `user.name`), so the web board knows who votes.
+- `key` is the developer's SSH public key. With `"signing": "ssh"` a vote counts only when it is signed by that key (section 11.4). `"signing": "none"` is for a trial: any vote file counts.
+- `product_owner` breaks ties (section 11.3). With one developer it is that developer.
+- Without `team.json` the board has no votes: the user answers `decisions_pending` as in section 5.4, and the ADR and tier checks of section 11.6 use the user switches, as before 0.11.
+
+### 11.2. Decision cards
+A decision card is an entry of `decisions_pending` with a `kind`:
+
+| Kind | Raised with | A passed card, applied, does |
+|---|---|---|
+| `question` | `kanban_ask`, or `ticket.mjs decision new --question "<text>" --option "<label> :: <analysis>"... --blocks <ID>...` | Records the chosen option (or the answers, for a question without options) in the note of each ticket it blocks. |
+| `adr` | `decision new --kind adr --adr <ADR-ID>` | Sets the ADR's status to the first `adr.accepted` word (section 10.4). |
+| `design` | `ticket.mjs design <path>`, when the file changed since its hash was recorded | Records the new hash and marks the open tickets that build its elements `design.stale` (section 10.5). |
+| `tier` | `decision new --kind tier --ticket <ID> --tier small\|medium\|large\|none`, or `--tiers` for the content of `tiers.json` | Writes the ticket's `tier_override`, or approves that `tiers.json` content. |
+
+- Anyone raises a card: a worker, the coordinator, or a developer. Agents never vote.
+- A card has the question, its options with a short analysis of each (cost, risk, what it changes), the tickets it blocks, its voters (every developer, unless `--voter` names some), and a deadline (`vote_deadline_hours` after it was raised). A card of kind `adr`, `design`, or `tier` has the options `accept` and `reject`.
+- `ticket.mjs claim` refuses a ticket that a card blocks. A card that blocks a Story or an Epic blocks every ticket under it.
+- Once a card passed, the coordinator applies it: `ticket.mjs decision <DEC-ID> --apply` (`kanban_decision` with `apply`). Apply counts the votes again, signatures included, makes the change, writes a `DECISION · … · RESOLVED` entry into the note of each blocked ticket (the outcome, how it passed, the votes, the comments), and moves the card to `decisions_closed`.
+- A closed card is not voted again. Changing its outcome is a new card.
+- `ticket.mjs decision <DEC-ID>` (`kanban_decision_status`) shows a card: its options, who voted what, and whether it passed.
+
+### 11.3. The rule
+- **One voter.** Their vote passes the card.
+- **Two or more: consensus.** The card passes when every voter has voted or abstained, at least one chose an option, and everyone who chose chose the same one. A vote can be changed until the card is applied.
+- **No consensus by the deadline: majority.** The option with more than half of the votes cast passes. The card records that it passed by majority vote, not by consensus.
+- **A tie, or no vote by the deadline: the product owner.** The product owner chooses among the options with the most votes (any option, when nobody voted). The card records that it passed by product owner tie-break.
+
+### 11.4. A vote is the developer's own act
+- The developers vote on the web board (`npm run board:web`), which shows each card with its analysis, what it blocks, who voted, the comments, and the deadline. The board server writes the vote to `docs/kanban/votes/<CARD>/<developer>.json` and, with `"signing": "ssh"`, signs it with the developer's key (`ssh-keygen -Y sign`, namespace `scrum-kanban-vote`).
+- A vote counts only when its signature verifies against the developer's key in `team.json`. An agent runs with the developer's files and credentials, so for a strong guarantee the key needs a human for each use: a hardware key (`sk-ssh-ed25519`), or an `ssh-agent` that asks before each signature (`ssh-add -c`).
+- Agents never write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `team.json`, never run `ssh-keygen -Y sign`, and never call the web board's vote endpoints. In Claude Code a hook denies all of it.
+- The vote files are committed with the next change. They are the record of the decision, and the merge check reads them (section 11.6).
+
+### 11.5. Story proof
+Every story with a `proof_cmd` carries proof of its acceptance: screenshots and recordings of its UAT scenarios, approved by the developers.
+
+- The coordinator sets it at grooming: `ticket.mjs groom <STORY> --proof-cmd "<command>"`. The command runs the story's scenarios, usually Playwright specs, with a screenshot at each acceptance step, a video, and a trace. It writes its media to `$KANBAN_PROOF_DIR`, and a Playwright JSON report to `$KANBAN_PROOF_DIR/report.json` for one scenario per test.
+- When every ticket of the story is closed, the coordinator submits it: `ticket.mjs proof <STORY> --submit` (`kanban_submit_proof`). It returns at once. The run is local in the background, or a CI job (`board.json` `proof.runner` and `proof.ci_cmd`). The result is `docs/kanban/proof/<STORY>.json`: the run, its status, and each scenario with its media and their hashes. Media stay out of git (`.kanban/proof/`, or the CI job's artifacts).
+- The developers look at the run on the web board and approve it, or request changes with a comment. Every developer approves (one developer: their approval). One request for changes stops it. Votes on an older run do not count.
+- `ticket.mjs proof <STORY>` (`kanban_proof_status`) says where it stands: running, failed, waiting on approval, approved, or changes requested. Run by the coordinator, it turns each request for changes into a task under the story with the comment and the screenshots. The coordinator grooms it; once it is `DONE`, the proof is submitted again.
+- **Auto-approve all** is a setting of each developer on the web board, recorded like a vote. With it on, that developer's approval is cast for every run whose scenarios all passed. It never applies to a failed run, and never to a decision card.
+- `ticket.mjs close` refuses a story with a `proof_cmd`, or every story when `board.json` `proof.required` is true, until its latest run is approved.
+
+### 11.6. Where the gate is
+- **The commit is never blocked by a decision.** The git `pre-commit` check warns when a staged change sets an ADR to accepted, changes a `tier_override` or `tiers.json`, or records a new design hash without a passed card. The commit goes ahead.
+- **The writer.** `ticket.mjs` makes these changes only from a passed card (`decision --apply`).
+- **The merge.** `node scripts/kanban/precommit-check.mjs --ci <base>` runs on every pull request (the `kanban-board.yml` workflow; any CI). It fails when the change has one of the changes above without a passed card, a card recorded as passed that its signed votes do not pass, or a design file that differs from its recorded hash. Make it a required check, so the pull request cannot merge.

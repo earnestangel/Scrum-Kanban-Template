@@ -11,6 +11,12 @@
     "dir": "docs/findings"
   },
   "decisions_pending": [],
+  "proof": {
+    "required": false,
+    "runner": "local",
+    "ci_cmd": null,
+    "dir": "test-results"
+  },
   "_ticket_template": {
     "id": "TASK-001",
     "title": "Short imperative title",

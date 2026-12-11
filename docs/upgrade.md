@@ -19,6 +19,8 @@ To upgrade from a local clone of the template (for example a branch that is not 
 | `.claude/settings.json` | Hooks that run `scripts/hooks/*.mjs` are replaced by the template's current set. **Your own hooks and permissions stay.** |
 | `docs/kanban/board.json` | **Kept**, and migrated in place by `scripts/kanban/migrate.mjs`: `$schema` and `_ticket_template` follow the template, missing top-level keys are added, missing ticket fields are backfilled, and the status and points of epics and of stories with children are derived. Fields the template does not know (your own `milestone`, `lane`, ...) are kept. |
 | `docs/kanban/tiers.json` | **Kept.** User-owned; nothing writes it. |
+| `docs/kanban/team.json` | Created from git config when missing, then **kept**. The team owns it. |
+| `docs/kanban/votes/`, `docs/kanban/proof/` | **Kept.** Written by the web board and the proof runner. |
 | `docs/kanban/handovers/*.md`, `HANDOVERS.md` | **Kept.** No upgrade writes a note. |
 | `docs/kanban/KNOWLEDGE.md` | Created when missing; lines are added for findings that have none. Existing lines are kept. |
 | `docs/kanban/BOARD.md` | Regenerated. |
@@ -28,6 +30,17 @@ To upgrade from a local clone of the template (for example a branch that is not 
 | `.mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`, `.codex/config.toml`, `.gitignore`, `.gitattributes` | Missing entries are added. |
 
 `upgrade` never touches your tickets' own fields, `tier_override`, or your text outside the marked blocks.
+
+## 0.11.0
+
+1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`, then `doctor`. The upgrade creates `docs/kanban/team.json` with you as its one developer.
+2. Add your teammates to `team.json`: `id`, `name`, `email` (their git `user.email`), SSH public `key`, and name the `product_owner`. Set `"signing": "ssh"` once everyone has a key ([docs/voting-and-proof.md](voting-and-proof.md) section 2).
+3. Open decisions keep working: each entry of `decisions_pending` is now a question card without options, answered in the vote comments. Vote on them on the web board (`npm run board:web`, from the address the server prints), then let the coordinator apply them.
+4. CI: an existing `.github/workflows/kanban-board.yml` is kept. Add the merge check from the template's copy (it runs on every pull request, with `fetch-depth: 0`), and make it a required check. Jenkins: the stage in [docs/voting-and-proof.md](voting-and-proof.md) section 5.
+5. Stories that should carry proof: `groom <STORY> --proof-cmd "<command>"`, and point Playwright at `$KANBAN_PROOF_DIR` (section 4 of the same page). `"proof": { "required": true }` in `board.json` makes it every story's rule.
+6. Commit `team.json`, and `docs/kanban/votes/` and `docs/kanban/proof/` as they appear.
+
+To keep the 0.10 behavior (the user answers, the `pre-commit` check blocks ADR and tier changes), delete `docs/kanban/team.json`; `upgrade` creates it again, so delete it after each upgrade.
 
 ## 0.10.1
 

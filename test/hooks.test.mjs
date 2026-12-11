@@ -78,7 +78,7 @@ test('the template ships no UserPromptSubmit hook', () => {
 const bash = (command, transcript, extra = {}) => ({ tool_name: 'Bash', tool_input: { command }, transcript_path: transcript, ...extra });
 const edit = (file, transcript, extra = {}) => ({ tool_name: 'Edit', tool_input: { file_path: file, old_string: 'a', new_string: 'b' }, transcript_path: transcript, ...extra });
 
-test('delegation hook: the new coordinator commands need the large tier; workers keep context, finding, and FLAG', () => {
+test('delegation hook: the new coordinator commands need the large tier; workers keep context, finding, FLAG, and questions', () => {
   const sb = sandbox();
   const opus = sb.transcript('main', OPUS);
   const sonnet = sb.transcript('m2', SONNET);
@@ -89,7 +89,8 @@ test('delegation hook: the new coordinator commands need the large tier; workers
     'state STORY-001 --agent c --model M --text x',
     'close STORY-001 --agent c --model M --text x',
     'archive STORY-001 --agent c --model M',
-    'decision new --question q --blocks TASK-001 --agent c --model M',
+    'decision DEC-001 --apply --agent c --model M',
+    'proof STORY-001 --submit --agent c --model M',
     'design docs/design/flow.md --agent c --model M',
     'element new --title t --source docs/design/flow.md --agent c --model M',
     'note TASK-001 --type FLAG --from TASK-002 --agent c --summary s --supersedes 1 --text x',
@@ -99,7 +100,7 @@ test('delegation hook: the new coordinator commands need the large tier; workers
     assert.equal(sb.hook(bash(t(args.replace('M', SONNET)), sonnet)).decision, 'deny', `non-large session: ${args}`);
     assert.equal(sb.hook(bash(t(args.replace('M', SONNET)), opus, worker)).decision, 'deny', `worker: ${args}`);
   }
-  for (const args of ['context TASK-001', 'finding docs/findings/x.md --summary s --agent w', 'stats', 'note TASK-002 --type FLAG --from TASK-001 --agent w --summary s --text x']) {
+  for (const args of ['context TASK-001', 'finding docs/findings/x.md --summary s --agent w', 'stats', 'note TASK-002 --type FLAG --from TASK-001 --agent w --summary s --text x', 'decision new --question q --blocks TASK-001 --agent w', 'decision DEC-001', 'proof STORY-001']) {
     assert.equal(sb.hook(bash(t(args), opus, worker)).decision, 'allow', `worker: ${args}`);
   }
 });
