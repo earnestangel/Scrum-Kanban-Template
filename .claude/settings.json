@@ -20,13 +20,26 @@
       "mcp__kanban__kanban_decision",
       "mcp__kanban__kanban_flag",
       "mcp__kanban__kanban_finding",
+      "mcp__kanban__kanban_ask",
+      "mcp__kanban__kanban_decision_status",
+      "mcp__kanban__kanban_submit_proof",
+      "mcp__kanban__kanban_proof_status",
+      "mcp__kanban__kanban_team",
+      "mcp__kanban__kanban_lock",
+      "mcp__kanban__kanban_unlock",
       "mcp__kanban-worker__kanban_show",
       "mcp__kanban-worker__kanban_context",
       "mcp__kanban-worker__kanban_claim",
       "mcp__kanban-worker__kanban_handover",
       "mcp__kanban-worker__kanban_flag",
       "mcp__kanban-worker__kanban_finding",
-      "mcp__kanban-worker__kanban_protocol"
+      "mcp__kanban-worker__kanban_protocol",
+      "mcp__kanban-worker__kanban_ask",
+      "mcp__kanban-worker__kanban_decision_status",
+      "mcp__kanban-worker__kanban_renew",
+      "mcp__kanban-worker__kanban_team",
+      "mcp__kanban-worker__kanban_lock",
+      "mcp__kanban-worker__kanban_unlock"
     ]
   },
   "hooks": {

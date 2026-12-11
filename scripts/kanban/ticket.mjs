@@ -4,7 +4,8 @@
 //
 // Worker:
 //   node scripts/kanban/ticket.mjs context  <ID> [--max-chars <n> | --budget <tokens>]
-//   node scripts/kanban/ticket.mjs claim    <ID> --worker <name> --model <model-id> [--out-of-order <reason>]
+//   node scripts/kanban/ticket.mjs claim    <ID> --worker <name> --model <model-id> [--out-of-order <reason>] [--worktree]
+//   node scripts/kanban/ticket.mjs renew    <ID>                                  extends the claim's lease (shared state)
 //   node scripts/kanban/ticket.mjs verify   <ID> [--timeout <seconds>] [--tail <lines>]
 //   node scripts/kanban/ticket.mjs handover <ID> --status REVIEW|PAUSED|BLOCKED|ABANDONED [--reason <text>] --body <file|-> | --text <md> | --json <file|->
 // Coordinator (--model must be listed for "large"):
@@ -41,6 +42,12 @@
 //   node scripts/kanban/ticket.mjs proof    <STORY>           the story's proof run and its approvals (with --agent and --model, the
 //                                                             coordinator also records requested changes as tasks)
 //   node scripts/kanban/ticket.mjs show     <ID>
+//   node scripts/kanban/ticket.mjs team                                           everyone's claims, locks, worktrees (shared state)
+//   node scripts/kanban/ticket.mjs lock     <name> --for <ID> [--hours <n>] --agent <name>   an environment lock (shared state)
+//   node scripts/kanban/ticket.mjs unlock   <name> [--force] --agent <name>
+// Coordinator, once per board:
+//   node scripts/kanban/ticket.mjs share    init [--remote <name> | --local] [--lease-hours <n>] [--worktrees] --agent <name> --model <model-id>
+//   node scripts/kanban/ticket.mjs worktree <ID> [--remove] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs stats    [--days <n>] [--json]
 //
 // --body - and --json - read from stdin. Flags shown with "..." repeat; a repeated list replaces the old one.
@@ -82,6 +89,12 @@
 // tier cards. proof --submit runs a story's proof_cmd (scripts/kanban/proof.mjs); the developers approve the
 // result on the web board, and close refuses the story until they did.
 //
+// Shared state (protocol 12): after share init, claims, leases, environment locks, and new IDs are agreed on
+// the kanban/state branch (scripts/kanban/state-lib.mjs) before the local board changes, so two developers
+// never claim the same ticket, overlapping files, or the same number. A claim's lease renews with each verify;
+// an expired one shows in the brief and recover frees it. With "worktrees" (or claim --worktree) a claim makes a
+// git worktree on feature/<ID>-<slug> and claims there; later commands on that ticket run in the worktree.
+//
 // Tier checks (protocol 1.2, 6.3.1). --model is the model ID the agent runs on, as its tool reports it.
 // - claim: the model must be listed for the ticket's tier in docs/kanban/tiers.json, unless the user listed
 //   the ticket in KANBAN_INLINE (comma-separated IDs), or the ticket is a 1 point chore and the model is
@@ -101,6 +114,7 @@ import {
 } from './board-lib.mjs';
 import { DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, fileHash, isBuilt, loadLedger, refsOf, sourceDrift, ticketsByElement } from './design-lib.mjs';
 import { TIERS, TIERS_FILE, coordinatorMayRun, loadTierModels, modelFitsTier, requiredTier, tiersOfModel } from './tier-policy.mjs';
+import { STATE_DEFAULTS, StateError, claimProblem, developerId, leaseUntil, live, nextNumber, openStore, sharedConfig, teamLines } from './state-lib.mjs';
 import { HOW, KINDS, TEAM_FILE, loadProof, loadTeam, optionsOf, proofCard, proofFile, proofSummary, proofTally, readVotes, settings, summary, tally } from './vote-lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -110,11 +124,18 @@ const terse = process.argv.includes('--terse');
 const argv = process.argv.slice(2).filter((a) => a !== '--terse');
 const cmd = argv[0];
 // Commands that take no ID.
-const NO_ID = ['stats'];
+const NO_ID = ['stats', 'team'];
 const id = NO_ID.includes(cmd) ? cmd : argv[1];
 const rest = argv.slice(NO_ID.includes(cmd) ? 1 : 2);
 
+// Undo steps for a refused command, such as a shared claim already pushed (run before the process exits).
+const onFail = [];
 const fail = (msg) => {
+  for (const undo of onFail.splice(0).reverse()) {
+    try {
+      undo();
+    } catch {}
+  }
   console.error(`ticket.mjs: ${msg}`);
   process.exit(1);
 };
@@ -122,7 +143,13 @@ const fail = (msg) => {
 const ACTOR = ['agent', 'model'];
 const ENTRY = ['body', 'text'];
 const FLAGS = {
-  claim: ['worker', 'model', 'out-of-order'],
+  claim: ['worker', 'model', 'out-of-order', 'worktree'],
+  renew: [],
+  team: [],
+  lock: ['for', 'hours', 'agent', 'model'],
+  unlock: ['force', 'agent', 'model'],
+  share: ['remote', 'local', 'lease-hours', 'worktrees', ...ACTOR],
+  worktree: ['remove', ...ACTOR],
   handover: ['status', 'reason', 'worker', 'json', ...ENTRY],
   note: ['type', 'agent', 'model', 'from', 'summary', 'edit', 'delete', 'reason', 'supersedes', 'link', ...ENTRY],
   review: ['outcome', 'reason', 'reviewer', 'model', ...ENTRY],
@@ -151,7 +178,7 @@ const REWORK_REASONS = ['acceptance', 'design', 'tests', 'scope', 'quality', 'ot
 // Local, never committed: verify logs and results, MCP usage (installer adds it to .gitignore).
 const LOCAL_DIR = '.kanban';
 // Flags without a value, per command.
-const BOOLS = { design: ['remove'], stats: ['json'], decision: ['apply', 'tiers'], proof: ['submit'] };
+const BOOLS = { design: ['remove'], stats: ['json'], decision: ['apply', 'tiers'], proof: ['submit'], claim: ['worktree'], unlock: ['force'], share: ['local', 'worktrees'], worktree: ['remove'] };
 // "decision ... --adr" names one ADR and "--ticket" one ticket; "groom ... --adr" a list.
 const isList = (flag) => LISTS.has(flag) && !(cmd === 'decision' && ['adr', 'ticket'].includes(flag)) && !(cmd === 'element' && flag === 'adr');
 if (!FLAGS[cmd] || !id || id.startsWith('--')) {
@@ -203,6 +230,30 @@ if (tierModels.problem) fail(`${TIERS_FILE}: ${tierModels.problem}. Ask the user
 // with --resolve, as before 0.11.
 const team = loadTeam(root);
 if (team.problem && ['decision', 'proof', 'close'].includes(cmd)) fail(`${TEAM_FILE}: ${team.problem}. Ask the developers to fix it.`);
+// The shared board state (protocol 12), when board.json "shared" is set (ticket.mjs share init).
+const shared = sharedConfig(board);
+const store = shared ? openStore(root, shared) : null;
+const me = shared ? developerId(root, team) : null;
+const inWorktree = process.env.KANBAN_IN_WORKTREE === '1';
+// A store write; a refusal or an unreachable remote ends the command.
+function tx(mutate, message) {
+  try {
+    return store.transact(mutate, message);
+  } catch (e) {
+    if (e instanceof StateError) fail(e.message);
+    throw e;
+  }
+}
+const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+// A ticket worked in a git worktree: its commands run there, on that checkout's board and notes.
+if (store && !inWorktree && ['context', 'show', 'verify', 'handover', 'review-pack', 'review', 'renew', 'claim', 'recover'].includes(cmd)) {
+  const w = store.snapshot().worktrees[String(id).toUpperCase()];
+  if (w && !samePath(w.path, root)) {
+    if (!fs.existsSync(path.join(w.path, 'scripts', 'kanban', 'ticket.mjs'))) fail(`${w.ticket} is worked in ${w.path} (${w.branch}), which is gone. Remove the record with: ticket.mjs worktree ${w.ticket} --remove ...`);
+    const r = spawnSync(process.execPath, [path.join(w.path, 'scripts', 'kanban', 'ticket.mjs'), ...process.argv.slice(2)], { cwd: w.path, stdio: 'inherit', env: { ...process.env, KANBAN_IN_WORKTREE: '1' } });
+    process.exit(r.status ?? 1);
+  }
+}
 const checksOff = process.env.KANBAN_DELEGATE === 'off';
 const inline = (process.env.KANBAN_INLINE ?? '').split(',').map((s) => s.trim()).includes(id);
 const listed = (want) => tierModels.models[want].join(', ');
@@ -555,8 +606,21 @@ function newTicket(spec, f, actor) {
     const top = used.sort((a, b) => Number(a) - Number(b)).at(-1);
     let n = top ? Number(top) + 1 : 1;
     const width = top ? top.length : 3;
-    while (!free(`${PREFIX[type]}-${String(n).padStart(width, '0')}`)) n++;
-    newId = `${PREFIX[type]}-${String(n).padStart(width, '0')}`;
+    const pad = (x) => `${PREFIX[type]}-${String(x).padStart(width, '0')}`;
+    if (store) {
+      // The number is won on the shared counter first, so two developers never get the same one (protocol 12.2).
+      n = tx((snap) => {
+        let { n: next } = nextNumber(snap, PREFIX[type], top ? Number(top) : 0);
+        while (!free(pad(next))) next++;
+        return { writes: { 'counters.json': { ...snap.counters, [PREFIX[type]]: next } }, result: next };
+      }, `id ${PREFIX[type]}`);
+    }
+    while (!free(pad(n))) n++;
+    newId = pad(n);
+  }
+  if (store && /^[A-Z]+-\d+$/.test(spec.toUpperCase()) && type) {
+    const num = Number(newId.split('-')[1]);
+    tx((snap) => (Number(snap.counters[PREFIX[type]] ?? 0) >= num ? {} : { writes: { 'counters.json': { ...snap.counters, [PREFIX[type]]: num } } }), `id ${newId}`);
   }
   const parent = f.parent ? findTicket(board, f.parent) : null;
   if (f.parent && !parent) fail(`--parent ${f.parent} is not on the board.`);
@@ -632,6 +696,7 @@ const parseOptions = (list) =>
 function raiseCard(fields, actor) {
   board.decisions_pending ??= [];
   board.decisions_seq = (board.decisions_seq ?? 0) + 1;
+  if (store) board.decisions_seq = tx((snap) => { const { n, writes } = nextNumber(snap, 'DEC', board.decisions_seq - 1); return { writes, result: n }; }, 'id DEC');
   const raised = nowIso();
   const card = {
     id: `DEC-${String(board.decisions_seq).padStart(3, '0')}`,
@@ -956,6 +1021,77 @@ if (cmd === 'element') {
 }
 
 // Knowledge index: one line per finding (protocol 6.7).
+// ---------- shared state (protocol 12) ----------
+if (cmd === 'share') {
+  const actor = coordinator('Sharing the board state');
+  if (id !== 'init') fail('share takes "init": ticket.mjs share init [--remote <name> | --local] [--lease-hours <n>] [--worktrees] ...');
+  const cfg = { ...STATE_DEFAULTS, ...(board.shared ?? {}) };
+  if (opts.local) cfg.remote = null;
+  else if (opts.remote) cfg.remote = opts.remote;
+  if (opts['lease-hours'] !== undefined) cfg.lease_hours = Number(opts['lease-hours']) > 0 ? Number(opts['lease-hours']) : fail('--lease-hours needs a number above 0.');
+  if (opts.worktrees) cfg.worktrees = true;
+  if (cfg.remote && spawnSync('git', ['-C', root, 'remote', 'get-url', cfg.remote], { encoding: 'utf8' }).status !== 0) fail(`git has no remote "${cfg.remote}". Add it, or share on this machine only with --local.`);
+  // Counters start from what this board and its archive have used, so new IDs follow the existing ones.
+  const tops = {};
+  for (const x of [...tickets(board), ...Object.keys(GROUPS).flatMap((g) => archive[g] ?? [])]) {
+    const m = String(x.id).match(/^([A-Z]+)-(\d+)$/);
+    if (m) tops[m[1]] = Math.max(tops[m[1]] ?? 0, Number(m[2]));
+  }
+  tops.DEC = Math.max(Number(board.decisions_seq ?? 0), ...[...(board.decisions_pending ?? []), ...(board.decisions_closed ?? [])].map((d) => Number(String(d.id).split('-')[1]) || 0));
+  const st = openStore(root, cfg);
+  let joined;
+  try {
+    joined = st.transact((snap) => {
+      const merged = { ...snap.counters };
+      for (const [k, v] of Object.entries(tops)) merged[k] = Math.max(Number(merged[k] ?? 0), v);
+      const same = JSON.stringify(merged) === JSON.stringify(snap.counters);
+      return { writes: same ? {} : { 'counters.json': merged }, result: !!snap.tip };
+    }, 'share init');
+  } catch (e) {
+    fail(e.message);
+  }
+  board.shared = { branch: cfg.branch, remote: cfg.remote, lease_hours: cfg.lease_hours, ...(cfg.wip_per_developer ? { wip_per_developer: cfg.wip_per_developer } : {}), ...(cfg.wip_team ? { wip_team: cfg.wip_team } : {}), ...(cfg.worktrees ? { worktrees: true } : {}), ...(cfg.worktree_dir ? { worktree_dir: cfg.worktree_dir } : {}) };
+  saveBoard();
+  commit(`The board state is shared on ${cfg.remote ? `${cfg.remote}/` : ''}${cfg.branch} (${joined ? 'joined the existing branch' : 'created it'}). Claims, leases (${cfg.lease_hours} h), locks, and new IDs go through it${cfg.worktrees ? '; each claim gets its own worktree' : ''}. Commit board.json, and have every developer run: node scripts/kanban/git-setup.mjs`);
+  void actor;
+  process.exit(0);
+}
+if (['team', 'lock', 'unlock'].includes(cmd)) {
+  if (!store) fail(`${cmd} needs the shared board state. The coordinator turns it on with: ticket.mjs share init ...`);
+  if (cmd === 'team') {
+    const f = store.fetch();
+    const snap = store.snapshot();
+    const lines = teamLines(snap, me);
+    console.log(`${f.ok ? '' : `(offline: ${f.error.split('\n')[0]}; showing the last state fetched)\n`}${lines.length ? lines.join('\n') : 'Nobody holds a claim, a lock, or a worktree.'}`);
+    process.exit(0);
+  }
+  need('agent');
+  if (!/^[A-Za-z0-9][\w.-]*$/.test(id)) fail(`a lock name is letters, digits, ".", "-", "_": not "${id}".`);
+  if (cmd === 'lock') {
+    need('for');
+    const tk = findTicket(board, opts.for);
+    if (!tk) fail(`--for ${opts.for} is not on the board.`);
+    const hours = Number(opts.hours ?? shared.lease_hours);
+    if (!(hours > 0)) fail('--hours needs a number above 0.');
+    const until = tx((snap) => {
+      const l = snap.locks[id];
+      if (live(l) && !(l.owner === me && l.ticket === tk.id)) throw new StateError(`${id} is locked by ${l.owner} for ${l.ticket} (${l.agent}) until ${l.lease_until}. Wait, or ask ${l.owner}.`);
+      const lease_until = leaseUntil({ lease_hours: hours });
+      return { writes: { [`locks/${id}.json`]: { name: id, ticket: tk.id, owner: me, agent: opts.agent, at: nowIso(), lease_until } }, result: lease_until };
+    }, `lock ${id} for ${tk.id}`);
+    console.log(`${id} is locked for ${tk.id} by ${me} until ${until}. Unlock it when done: ticket.mjs unlock ${id} --agent ${opts.agent}`);
+  } else {
+    const was = tx((snap) => {
+      const l = snap.locks[id];
+      if (!l) throw new StateError(`${id} is not locked.`);
+      if (live(l) && l.owner !== me && !opts.force) throw new StateError(`${id} is locked by ${l.owner} for ${l.ticket} until ${l.lease_until}. Only they unlock it (or --force, with their agreement).`);
+      return { writes: { [`locks/${id}.json`]: null }, result: l };
+    }, `unlock ${id}`);
+    console.log(`${id} is unlocked (it was held by ${was.owner} for ${was.ticket}).`);
+  }
+  process.exit(0);
+}
+
 if (cmd === 'finding') {
   need('summary', 'agent');
   const file = path.relative(root, path.resolve(root, id)).replace(/\\/g, '/');
@@ -1006,6 +1142,57 @@ function closeClaim(outcome) {
   }
   c.released_at = nowIso();
   c.outcome = outcome;
+}
+
+// Frees this ticket's shared claim. force: also a claim of another developer (recover, after its lease ended).
+function releaseClaim(force = false) {
+  if (!store) return;
+  try {
+    store.transact((snap) => {
+      const c = snap.claims[id];
+      return c && (force || c.owner === me) ? { writes: { [`claims/${id}.json`]: null } } : {};
+    }, `release ${id}`);
+  } catch (e) {
+    console.log(`Note: the shared claim of ${id} could not be released (${e.message.split('\n')[0]}); it ends with its lease.`);
+  }
+}
+// verify renews the lease when less than half of it is left, so a working agent keeps its claim.
+function renewQuietly() {
+  if (!store) return;
+  try {
+    const c = store.snapshot().claims[id];
+    if (!c || c.owner !== me || Date.parse(c.lease_until) - Date.now() > Number(shared.lease_hours) * 1800e3) return;
+    store.transact((snap) => (snap.claims[id]?.owner === me ? { writes: { [`claims/${id}.json`]: { ...snap.claims[id], lease_until: leaseUntil(shared) } } } : {}), `renew ${id}`);
+  } catch {}
+}
+// claim with worktrees: a git worktree on the ticket's branch, a copy of the board as it is now, and the claim
+// made there (protocol 12.4). Every later command on the ticket runs in the worktree.
+function claimInWorktree() {
+  const prefix = { bug: 'fix', chore: 'chore' }[typed.type] ?? 'feature';
+  const slug = String(t.title ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '') || 'work';
+  const branch = `${prefix}/${id}-${slug}`;
+  const base = shared.worktree_dir ? path.resolve(root, shared.worktree_dir) : `${root}.worktrees`;
+  const dir = path.join(base, id);
+  const git = (...a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+  if (fs.existsSync(dir)) fail(`${dir} already exists. Remove it, or record it with the ticket.`);
+  const has = git('rev-parse', '-q', '--verify', `refs/heads/${branch}`).status === 0;
+  const add = has ? git('worktree', 'add', dir, branch) : git('worktree', 'add', '-b', branch, dir, 'HEAD');
+  if (add.status !== 0) fail(`git worktree add failed: ${add.stderr.trim()}`);
+  // The board and the scripts as they are in this checkout, groomed and not yet committed included.
+  for (const rel of ['docs/kanban', 'scripts']) fs.cpSync(path.join(root, rel), path.join(dir, rel), { recursive: true, force: true });
+  const undo = () => {
+    git('worktree', 'remove', '--force', dir);
+    store.transact((snap) => (snap.worktrees[id] ? { writes: { [`worktrees/${id}.json`]: null } } : {}), `worktree ${id} removed`);
+  };
+  onFail.push(undo);
+  tx(() => ({ writes: { [`worktrees/${id}.json`]: { ticket: id, path: dir, branch, owner: me, created_at: nowIso() } } }), `worktree ${id}`);
+  const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'kanban', 'ticket.mjs'), ...process.argv.slice(2).filter((a) => a !== '--worktree')], { cwd: dir, encoding: 'utf8', env: { ...process.env, KANBAN_IN_WORKTREE: '1' } });
+  process.stderr.write(r.stderr);
+  if (r.status !== 0) fail(`the claim in the worktree was refused.`);
+  onFail.length = 0;
+  console.log(r.stdout.trim());
+  console.log(`Work in ${dir} (branch ${branch}): edit files there and run commands from there. The board tools run there for ${id} by themselves. Once ${id} is DONE, the user merges ${branch}, then: ticket.mjs worktree ${id} --remove ...`);
+  process.exit(0);
 }
 
 // GROOMING entries of a note, numbered 1..n in file order. Deleted ones ("## GROOMING (DELETED) ·") keep their number.
@@ -1125,8 +1312,23 @@ switch (cmd) {
   }
 
   // Runs verify_cmd once, keeps the whole log on disk, and prints only what an agent needs (protocol 3.2, 3.3).
+  // Extends the lease of this developer's shared claim (protocol 12.3).
+  case 'renew': {
+    if (!store) fail('renew is for the shared board state (ticket.mjs share init); a local claim has no lease.');
+    const until = tx((snap) => {
+      const c = snap.claims[id];
+      if (!c) throw new StateError(`${id} has no shared claim to renew.`);
+      if (c.owner !== me) throw new StateError(`${id} is claimed for ${c.owner}, not ${me}.`);
+      const lease_until = leaseUntil(shared);
+      return { writes: { [`claims/${id}.json`]: { ...c, lease_until } }, result: lease_until };
+    }, `renew ${id}`);
+    console.log(`${id}: lease until ${until}.`);
+    break;
+  }
+
   case 'verify': {
     if (isCont) fail(`${id} has children; verify its tasks.`);
+    renewQuietly();
     if (!t.verify_cmd) fail(`${id} has no verify_cmd. The coordinator grooms one (protocol 3.1).`);
     const timeout = Number(opts.timeout ?? 1800);
     const tail = Number(opts.tail ?? 30);
@@ -1210,7 +1412,8 @@ switch (cmd) {
     // At most wip_limit tickets IN_PROGRESS on the whole board (default 1; only the user changes it).
     const others = all.filter((x) => x.status === 'IN_PROGRESS' && !isContainer(x, all));
     const wipLimit = Number.isInteger(board.wip_limit) && board.wip_limit > 0 ? board.wip_limit : 1;
-    if (others.length >= wipLimit) fail(`${others.map((x) => `${x.id} (by ${x.assignee ?? 'none'})`).join(', ')} already IN_PROGRESS (wip_limit ${wipLimit}). Ask the user whether to PAUSE or ABANDON one (protocol 5.2).`);
+    // With shared state the claims on the state branch count, per developer and for the team (protocol 12.3).
+    if (!store && others.length >= wipLimit) fail(`${others.map((x) => `${x.id} (by ${x.assignee ?? 'none'})`).join(', ')} already IN_PROGRESS (wip_limit ${wipLimit}). Ask the user whether to PAUSE or ABANDON one (protocol 5.2).`);
     // Design drift gates (protocol 10.4, 10.5) and the user's open decisions (protocol 5.4).
     const gates = userGates(t);
     if (gates.length) fail(`${id} cannot be claimed yet:\n- ${gates.join('\n- ')}\nStop and report this; do not work around it.`);
@@ -1227,7 +1430,24 @@ switch (cmd) {
     const fits = fitsTier(opts.model, tier);
     const own = coordinatorRuns(opts.model);
     if (!fits && !inline && !own) requireTier(opts.model, tier, `${id} (tier "${tier}")`);
+    if ((opts.worktree || shared?.worktrees) && !inWorktree) {
+      if (!store) fail('a worktree per claim needs the shared board state: ticket.mjs share init (--local for one machine).');
+      claimInWorktree();
+    }
     const actor = workerActor(opts.worker, opts.model);
+    let lease = null;
+    if (store) {
+      // The shared claim first: it is the lock between developers (protocol 12.3).
+      const files = t.context?.files ?? [];
+      const branch = spawnSync('git', ['-C', root, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || null;
+      lease = leaseUntil(shared);
+      tx((snap) => {
+        const problem = claimProblem(snap, { id, owner: me, assignee: opts.worker, files }, shared, wipLimit);
+        if (problem) throw new StateError(problem);
+        return { writes: { [`claims/${id}.json`]: { ticket: id, owner: me, assignee: opts.worker, model: opts.model, tier, files, branch, worktree: inWorktree ? root : null, claimed_at: nowIso(), lease_until: lease } } };
+      }, `claim ${id} by ${me}`);
+      onFail.push(() => store.transact((snap) => (snap.claims[id]?.owner === me ? { writes: { [`claims/${id}.json`]: null } } : {}), `release ${id}`));
+    }
     t.status = 'IN_PROGRESS';
     t.assignee = opts.worker;
     t.claimed_at = nowIso();
@@ -1236,7 +1456,7 @@ switch (cmd) {
     t.claims = [...(t.claims ?? []), { worker: opts.worker, model: opts.model, tier: actor.tier, claimed_at: t.claimed_at, released_at: null, outcome: null, ...(before.length ? { out_of_order: opts['out-of-order'] } : {}) }];
     stamp(t, actor);
     saveBoard();
-    commit(`${id} claimed by ${opts.worker} on ${opts.model} (tier ${tier}).`);
+    commit(`${id} claimed by ${opts.worker} on ${opts.model} (tier ${tier}).${lease ? ` Shared claim for ${me} until ${lease}; every verify renews it (or: ticket.mjs renew ${id}).` : ''}`);
     if (own) console.log(`Note: the coordinator runs this 1 point chore itself (protocol 6.3.1). Hand it over with ticket.mjs handover when done.`);
     else if (!fits) console.log(`Note: ${opts.model} is not listed for tier "${tier}". The user approved it with KANBAN_INLINE; record that approval in the PROGRESS entry.`);
     break;
@@ -1269,6 +1489,7 @@ switch (cmd) {
     if (status === 'ABANDONED') dropFlagRows(id);
     saveBoard();
     commit(`${id} is ${status}.`);
+    releaseClaim();
     break;
   }
 
@@ -1390,6 +1611,25 @@ switch (cmd) {
     break;
   }
 
+  // The git worktree of a ticket (protocol 12.4): where it is, or --remove once its branch is merged.
+  case 'worktree': {
+    if (!store) fail('worktrees need the shared board state: ticket.mjs share init ...');
+    const w = store.snapshot().worktrees[id];
+    if (!w) fail(`${id} has no worktree.`);
+    if (!opts.remove) {
+      console.log(`${id} is worked in ${w.path} (branch ${w.branch}, ${w.owner}, since ${w.created_at}).`);
+      break;
+    }
+    coordinator('Removing a worktree');
+    if (fs.existsSync(w.path)) {
+      const r = spawnSync('git', ['-C', root, 'worktree', 'remove', w.path], { encoding: 'utf8' });
+      if (r.status !== 0) fail(`git worktree remove refused: ${r.stderr.trim()} Commit or discard its changes first (the branch ${w.branch} stays).`);
+    }
+    tx((snap) => (snap.worktrees[id] ? { writes: { [`worktrees/${id}.json`]: null } } : {}), `worktree ${id} removed`);
+    console.log(`${id}: worktree ${w.path} removed; the branch ${w.branch} stays.`);
+    break;
+  }
+
   // A story's proof (protocol 11.5): --submit starts the run; without it, the run and its approvals.
   case 'proof': {
     if (typed.type !== 'story') fail(`proof is for a story; ${id} is a ${typed.type}.`);
@@ -1493,6 +1733,19 @@ switch (cmd) {
 
   case 'recover': {
     need('coordinator');
+    if (store) {
+      const f = store.fetch();
+      const c = store.snapshot().claims[id];
+      if (!f.ok) fail(`cannot reach the shared state to check ${id}'s claim: ${f.error}`);
+      if (live(c) && c.owner !== me) fail(`${id} is claimed by ${c.assignee} for ${c.owner} until ${c.lease_until}: their agent may still be working. Ask ${c.owner}, or wait for the lease to end.`);
+      // Another checkout's expired claim: this board never saw it IN_PROGRESS. Free it on the state branch.
+      if (c && t.status !== 'IN_PROGRESS') {
+        coordinator('Recovery', opts.coordinator);
+        releaseClaim(true);
+        console.log(`${id}: the expired claim of ${c.assignee} for ${c.owner} (lease ended ${c.lease_until}) is released. Their edits are in their checkout${c.branch ? ` (branch ${c.branch})` : ''}.`);
+        process.exit(0);
+      }
+    }
     if (t.status !== 'IN_PROGRESS' || isCont) fail(`${id} is ${t.status}; only an IN_PROGRESS claim is recovered.`);
     const actor = coordinator('Recovery', opts.coordinator);
     const git = (...a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' }).stdout?.trim() || '(none)';
@@ -1516,6 +1769,7 @@ switch (cmd) {
     stamp(t, actor);
     saveBoard();
     commit(`${id} recovered and PAUSED.`);
+    releaseClaim(true);
     break;
   }
 

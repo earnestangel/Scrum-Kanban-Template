@@ -15,7 +15,7 @@ Your tools come from the `kanban-worker` server (in Claude Code, the `ticket-wor
 2. `kanban_claim`. Do nothing for the ticket before it succeeds. If it refuses (another tier, a user decision, an ADR that is not accepted, a changed design file, lane order), stop and report the message. Do not work around it.
 3. When `.codegraph/` exists, run every `context.codegraph_queries` with `codegraph_explore` before any other code search. Read only the line ranges you change.
 4. Implement exactly the acceptance items, in the ticket's `context.files`. A gap in look, wording, or behavior is a question for the developers, never a choice you make: `kanban_ask` with the options and a short analysis of each, then hand over `BLOCKED`.
-5. `kanban_verify` until it passes. Never weaken, skip, or delete a test to make it pass.
+5. `kanban_verify` until it passes (it renews a shared claim; on a long stretch without it, `kanban_renew`). Before an apply or a deploy to a shared environment, `kanban_lock` it, and `kanban_unlock` after. If the claim said "Work in <path>", run every command from there and edit only files there. Never weaken, skip, or delete a test to make it pass.
 6. `kanban_handover` with status `REVIEW`:
    - `summary`: what was done, a few lines (later tickets read it);
    - `files_changed`;

@@ -16,6 +16,7 @@ What keeps a long project on course:
 | Status goes stale | Epic and story status and points are derived from their children; one `decisions_pending` list says what waits on you. |
 | The process eats the context | **MCP server and skills** (0.10): one tool call per board step with a one-line answer, a token-budgeted context pack, verify output reduced to the failing lines, structured handovers, a review pack, and procedures that load only when needed. |
 | Agents decide what people should, and nobody checks the result | **Decision votes and story proof** (0.11): questions, ADRs, design changes, and tier changes are decision cards the developers vote on, on the web board, with signed votes (consensus, then majority after the deadline, then the product owner). Each story can carry Playwright screenshots and recordings that the developers approve. Commits are never blocked; the merge check in CI is the gate. |
+| Several developers and their agents step on each other | **Many developers** (0.12): board files merge by ticket; claims with write sets and leases, IDs, and environment locks on a shared `kanban/state` branch; a git worktree per claim if you want; a one-way Jira mirror. Nothing but git. |
 
 ## Quick start
 
@@ -57,6 +58,8 @@ node scripts/kanban/board-server.mjs --open    # web board, http://127.0.0.1:447
 | Use the web board | [docs/web-board.md](docs/web-board.md) |
 | Give agents the board as MCP tools, set up each AI tool, and cut token cost | [docs/mcp.md](docs/mcp.md) |
 | Set up the team, vote on decisions, prove stories, and add the merge check | [docs/voting-and-proof.md](docs/voting-and-proof.md) |
+| Share the board between developers, worktrees, environment locks | [docs/team.md](docs/team.md) |
+| Mirror the board to Jira | [docs/jira-mirror.md](docs/jira-mirror.md) |
 | Use another tool or model (LiteLLM, Bedrock, Codex, Gemini, opencode); user switches | [docs/kanban/providers.md](docs/kanban/providers.md) |
 | Read the rules agents follow | [AGENTS.md](AGENTS.md), [docs/kanban/protocol.md](docs/kanban/protocol.md) |
 | Change the template itself | [docs/contributing.md](docs/contributing.md) |

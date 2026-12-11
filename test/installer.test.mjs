@@ -97,6 +97,9 @@ test('init writes docs/kanban/team.json from git config; an SSH signing key turn
   assert.deepEqual(team, { developers: [{ id: 'dana.lee', name: 'Dana Lee', email: 'Dana.Lee@example.com', key: pub.split(' ').slice(0, 2).join(' ') }], product_owner: 'dana.lee', vote_deadline_hours: 72, signing: 'ssh' });
   assert.match(r.stdout, /manual\s+docs\/kanban\/team\.json: you are its one developer \("dana\.lee"\)/);
   assert.match(fs.readFileSync(path.join(dir, '.github/workflows/kanban-board.yml'), 'utf8'), /precommit-check\.mjs --ci/);
+  // 0.12: board files merge ticket by ticket in every clone.
+  assert.match(fs.readFileSync(path.join(dir, '.gitattributes'), 'utf8'), /docs\/kanban\/board\.json merge=kanban-board\r?\n[\s\S]*handovers\/\*\.md merge=kanban-note/);
+  assert.equal(git('config', '--get', 'merge.kanban-board.driver').stdout.trim(), 'node scripts/kanban/merge-board.mjs board %O %A %B %P');
   fs.writeFileSync(path.join(dir, 'docs/kanban/team.json'), JSON.stringify({ ...team, product_owner: 'dana.lee', vote_deadline_hours: 24 }, null, 2));
   assert.equal(installer('upgrade', '--no-codegraph', '--no-mcp').status, 0);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'docs/kanban/team.json'), 'utf8')).vote_deadline_hours, 24, 'the team owns it after init');

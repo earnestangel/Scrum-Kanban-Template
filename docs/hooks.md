@@ -35,7 +35,7 @@ Agents never set them. With `team.json` the developers decide ADRs and tiers by 
 
 The Claude Code `PreToolUse` hook also keeps agents out of the developers' decisions: it denies writes to `docs/kanban/votes/`, `docs/kanban/proof/`, and `docs/kanban/team.json`, `ssh-keygen -Y sign`, and calls to the web board's vote endpoints.
 
-`post-checkout`, `post-merge`, and `post-rewrite` run `codegraph sync -q` in the background, so the index stays current even when no agent session is open. They exit at once if CodeGraph or the index is missing.
+`post-merge` also renders `BOARD.md` again when a merge changed `board.json` (the merge drivers keep your `BOARD.md` during the merge; [team.md](team.md)). `post-checkout`, `post-merge`, and `post-rewrite` run `codegraph sync -q` in the background, so the index stays current even when no agent session is open. They exit at once if CodeGraph or the index is missing.
 
 If you use Husky or another hook manager, call them from your own hooks, for example in `.husky/pre-commit` and `.husky/post-merge`:
 

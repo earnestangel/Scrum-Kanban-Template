@@ -30,13 +30,14 @@ Hard lines for every agent, on every provider (protocol section 1.3).
 The workflow is provider-agnostic: Claude Code, Codex, Gemini CLI, opencode, and any agent that reads `AGENTS.md` run the same steps.
 
 - **Coordinator** (main session, a `large` model): the `kanban` MCP server, skill **kanban-coordinator**.
-- **Worker** (one ticket, a model listed for the ticket's tier, main checkout, no worktree): skill **kanban-worker**.
+- **Worker** (one ticket, a model listed for the ticket's tier, the main checkout, or the worktree its claim made): skill **kanban-worker**.
   - Claude Code: Agent tool, `subagent_type: "ticket-worker-<tier>"`. The agent carries its own `kanban-worker` server with its model fixed (`node scripts/kanban/mcp-setup.mjs` writes it). A hook denies other dispatches.
   - Other tools: a subagent or headless run on a model listed for the tier, with the `kanban-worker-<tier>` server ([docs/kanban/providers.md](docs/kanban/providers.md)).
   - No way to run the tier: stop and ask the user. Run it inline only when the user sets `KANBAN_INLINE=<ID>`.
 - Without MCP, the same commands are `node scripts/kanban/ticket.mjs <command> --terse` (run it without arguments for the list).
 
 ### 1.3. WIP, escalation, session start
+- Several developers share the board through the `kanban/state` branch when `board.json` has `shared` (protocol section 12): claims, leases, locks, IDs. `kanban_team` shows the others' work; take `kanban_lock` before an apply or a deploy.
 - To start a ticket while `wip_limit` tickets are active: **stop and ask the user** whether to `PAUSE` or `ABANDON` one. Parallel tickets need disjoint files.
 - A worker that cannot go on hands over `BLOCKED` with the reason and stops. The coordinator resolves it or asks the user.
 - Every session starts with `kanban_brief` (`node scripts/kanban/render-board.mjs --check`). Tell the user what waits on them before new work (protocol sections 5.3, 5.4).

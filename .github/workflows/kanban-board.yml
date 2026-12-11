@@ -6,6 +6,7 @@ name: Kanban board
 on:
   pull_request:
   push:
+    branches-ignore: [kanban/state]
     paths: ['docs/kanban/**']
 
 jobs:

@@ -33,7 +33,24 @@ if (process.env.KANBAN_DELEGATE === 'off') process.exit(0);
 const event = await readEvent();
 if (!event) process.exit(0);
 
-const root = path.resolve(process.env.CLAUDE_PROJECT_DIR ?? event.cwd ?? process.cwd());
+// The checkout the call works in, so a git worktree is checked against its own board (protocol 12.4): the
+// nearest folder with docs/kanban/board.json above the file being edited, or above the folder a command first
+// cds into, or above the working directory; the project directory last.
+function boardRoot() {
+  const ti = event.tool_input ?? {};
+  const cwd = event.cwd ?? process.cwd();
+  const file = ti.file_path ?? ti.notebook_path;
+  const cdInto = String(ti.command ?? '').match(/^\s*(?:cd|set-location|pushd)\s+(?:\/d\s+)?["']?([^"'&;|\n]+?)["']?\s*(?:&&|;|\n)/i)?.[1];
+  const starts = [file && path.dirname(path.resolve(cwd, file)), cdInto && path.resolve(cwd, cdInto), cwd, process.env.CLAUDE_PROJECT_DIR].filter(Boolean);
+  for (const start of starts) {
+    for (let d = path.resolve(start); ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, 'docs', 'kanban', 'board.json'))) return d;
+      if (path.dirname(d) === d) break;
+    }
+  }
+  return path.resolve(process.env.CLAUDE_PROJECT_DIR ?? cwd);
+}
+const root = boardRoot();
 let board, tickets;
 try {
   board = loadBoard(root);
@@ -131,7 +148,7 @@ if (tool === 'Agent' || tool === 'Task') {
 // The coordinator server ("kanban") is for the main session on the large tier; the worker servers live in
 // the ticket-worker-<tier> agents. The servers enforce the board rules; this checks who calls them.
 if (/^mcp__kanban(?:-worker[\w-]*)?__/.test(tool)) {
-  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify|kanban_decision_status)$/;
+  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify|kanban_decision_status|kanban_team)$/;
   if (tool.startsWith('mcp__kanban__')) {
     if (isSub && !READ_ONLY.test(tool)) deny(`${tool} is coordinator work; a subagent never runs it (protocol 1.1, 6.5). Workers use their kanban-worker tools.`);
     if (!isSub && !READ_ONLY.test(tool) && !isCoordinator) deny(notCoordinator());
@@ -177,9 +194,9 @@ if (tool === 'Bash' || tool === 'PowerShell') {
       deny(`ticket.mjs --model must be the model you run on. The transcript shows ${actorModel}, not ${given}. Run it again with --model "${actorModel}".`);
     }
     // Anyone raises a decision card or reads one; reading a story's proof is open too.
-    const reads = (sub === 'decision' && (id.toLowerCase() === 'new' || !/--(apply|blocks|resolve)\b/.test(args))) || (sub === 'proof' && !/--(submit|agent)\b/.test(args));
+    const reads = (sub === 'decision' && (id.toLowerCase() === 'new' || !/--(apply|blocks|resolve)\b/.test(args))) || (sub === 'proof' && !/--(submit|agent)\b/.test(args)) || (sub === 'worktree' && !/--remove\b/.test(args));
     const coordinatorOnly =
-      (!reads && ['create', 'groom', 'edit', 'status', 'review', 'recover', 'state', 'close', 'archive', 'decision', 'design', 'element', 'proof'].includes(sub)) ||
+      (!reads && ['create', 'groom', 'edit', 'status', 'review', 'recover', 'state', 'close', 'archive', 'decision', 'design', 'element', 'proof', 'share', 'worktree'].includes(sub)) ||
       (sub === 'note' && (/--type[=\s]+["']?grooming/i.test(args) || /--supersedes\b/.test(args)));
     if (coordinatorOnly && (isSub || !isCoordinator)) deny(isSub ? `${sub} is coordinator work; a subagent never runs it (protocol 1.1, 6.5).` : notCoordinator());
     // Standing exception: the coordinator may run a 1 point chore itself (protocol 6.3.1).

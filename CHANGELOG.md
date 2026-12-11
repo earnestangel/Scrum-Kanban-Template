@@ -2,6 +2,41 @@
 
 Upgrade steps for each version: [docs/upgrade.md](docs/upgrade.md).
 
+## 0.12.0
+
+Many developers on one board. Several developers, each with their own coordinator session and agents, share one board, with nothing but git. Board files merge by ticket; claims, leases, IDs, and environment locks are agreed on a shared state branch; a claim can get its own git worktree; and a one-way mirror keeps Jira up to date. Setup: [docs/team.md](docs/team.md) and [docs/jira-mirror.md](docs/jira-mirror.md); rules: protocol section 12.
+
+### Added: merging board files
+
+- `scripts/kanban/merge-board.mjs`: git merge drivers. `board.json`, `board-archive.json`, and `design.json` merge ticket by ticket and field by field (both sides changed a field: the later change wins, and the merge says which). Handover notes keep both sides' new entries in time order; `HANDOVERS.md` keeps both sides' lines; `BOARD.md` is rendered again by the `post-merge` hook. A merged board counts as a script write, so the `pre-commit` check accepts it.
+- `scripts/kanban/git-setup.mjs` registers the drivers (and `core.hooksPath`) in a clone. The installer runs it and adds the `.gitattributes` lines; every other developer runs it once per clone; `doctor` checks it.
+
+### Added: shared state (`ticket.mjs share init`)
+
+- `scripts/kanban/state-lib.mjs`: a compare-and-swap store on the `kanban/state` branch (git plumbing; the working tree is never touched; a rejected push starts again).
+- `claim` records the claim there first, with its developer, agent, model, tier, branch, and write set. It refuses a ticket another developer holds, files that overlap another live claim, and more than `wip_per_developer` or `wip_team` claims.
+- Leases: `verify` renews a claim, `renew <ID>` too; a handover releases it; an expired claim shows in the brief and `recover` frees it. `recover` refuses a live claim of another developer.
+- `create` and `decision new` take their numbers from a shared counter, so IDs never collide.
+- Environment locks: `lock <name> --for <ID>` and `unlock <name>`, with a lease.
+- `ticket.mjs team`, and the session brief, show everyone's claims, expired claims, locks, and worktrees.
+
+### Added: worktrees
+
+- `share init --worktrees`, or `claim --worktree`: the claim makes a git worktree on `feature/<ID>-<slug>` with the board as it is now, and claims there. Later commands on the ticket run in the worktree by themselves. `worktree <ID> --remove` removes it once its branch is merged.
+
+### Added: Jira mirror
+
+- `scripts/kanban/jira-mirror.mjs`: one issue per epic, story, task, bug, and chore, with title, type, status (through the workflow's transitions), points, parent, owner and agent, and a link to the handover note. One way: each issue says to edit it in git. Jira Cloud and Data Center; a bot account's token from CI secrets; only what changed since the last run is sent.
+
+### Added: MCP tools
+
+- `kanban_renew` (worker), `kanban_team`, `kanban_lock`, `kanban_unlock` (worker and coordinator). `kanban_brief` fetches the shared state first.
+
+### Fixed
+
+- The Claude Code hooks read the board of the checkout a tool call works in (the file's, or the folder a command `cd`s into), not always the session's project folder. In a worktree they used to check the main checkout's board.
+- `.claude/settings.json` allows the 0.11 tools (`kanban_ask`, `kanban_decision_status`, `kanban_submit_proof`, `kanban_proof_status`) without a prompt.
+
 ## 0.11.0
 
 Decision votes and story proof. The git hooks no longer block a commit on the user's decisions. The developers decide by vote on decision cards on the web board, and each story can carry screenshots and Playwright recordings of its UAT scenarios that the developers approve. For an agent each of these is one tool call. Setup and details: [docs/voting-and-proof.md](docs/voting-and-proof.md); rules: protocol section 11.

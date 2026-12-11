@@ -311,7 +311,16 @@ function install(isUpgrade) {
 
   // .kanban/: verify logs and MCP usage, local to each checkout.
   appendLines('.gitignore', ['.claude/settings.local.json', SCRIPT_WRITES_FILE, '.kanban/']);
-  appendLines('.gitattributes', ['scripts/git-hooks/* text eol=lf']);
+  // Board files merge by ticket and by entry when two developers changed them (scripts/kanban/merge-board.mjs).
+  appendLines('.gitattributes', [
+    'scripts/git-hooks/* text eol=lf',
+    'docs/kanban/board.json merge=kanban-board',
+    'docs/kanban/board-archive.json merge=kanban-board',
+    'docs/kanban/design.json merge=kanban-board',
+    'docs/kanban/handovers/*.md merge=kanban-note',
+    'docs/kanban/handovers/archive/*.md merge=kanban-note',
+    'docs/kanban/BOARD.md merge=kanban-ours',
+  ]);
 
   // Git hooks: only take over core.hooksPath when nothing else owns it. pre-commit checks the board for
   // every provider; the post-* hooks sync CodeGraph and do nothing without it.
@@ -329,6 +338,12 @@ function install(isUpgrade) {
   }
 
   write(CONFIG_FILE, JSON.stringify(cfg, null, 2) + '\n', saved.version ? 'update' : 'create');
+  // The merge drivers are per clone: git-setup.mjs registers them here; each developer runs it after cloning.
+  if (!self && !dryRun && !flag('no-git-hooks') && top.status === 0) {
+    const g = spawnSync(process.execPath, [dest('scripts/kanban/git-setup.mjs')], { cwd: DEST, encoding: 'utf8' });
+    if (/set /.test(g.stdout)) log.push(`git      ${g.stdout.trim().replace(/^git-setup: /, '')}`);
+    if (g.status !== 0) manual.push(`scripts/kanban/git-setup.mjs failed: ${(g.stderr || g.stdout).trim()}`);
+  }
   if (!dryRun && Object.keys(scriptWrites).length) recordScriptWrites(DEST, scriptWrites);
 
   // MCP entries for every AI tool: the coordinator server, and one worker server per tier (mcp-setup.mjs).
@@ -391,6 +406,10 @@ function doctor() {
   if (cfg?.mcp?.enabled !== false && fs.existsSync(dest('scripts/kanban/mcp-setup.mjs'))) {
     const m = spawnSync(process.execPath, [dest('scripts/kanban/mcp-setup.mjs'), '--check'], { cwd: DEST, encoding: 'utf8' });
     ok(m.status === 0, `MCP entries ${m.status === 0 ? 'up to date' : 'missing or out of date'}: ${m.stdout.split('\n')[0].replace(/^\[check\]\s*/, '')}`, 'Run: node scripts/kanban/mcp-setup.mjs (other tools: --provider codex|gemini|opencode|vscode --large <model> --medium <model> --small <model>)');
+  }
+  if (fs.existsSync(dest('scripts/kanban/git-setup.mjs'))) {
+    const g = spawnSync(process.execPath, [dest('scripts/kanban/git-setup.mjs'), '--check'], { cwd: DEST, encoding: 'utf8' });
+    ok(g.status === 0, `git merge drivers and hooks: ${(g.stdout || g.stderr).trim().replace(/^\[check\]\s*/, '')}`, 'Each developer runs once per clone: node scripts/kanban/git-setup.mjs');
   }
   const team = loadTeam(DEST);
   ok(team.exists && !team.problem, `${TEAM_FILE}: ${!team.exists ? 'missing' : team.problem ?? `${team.developers.length} developer${team.developers.length === 1 ? '' : 's'}, product owner ${team.product_owner}, votes ${team.signing === 'ssh' ? 'signed' : 'NOT signed'}`}`, team.exists ? `Fix ${TEAM_FILE}: ${team.problem}` : 'Run upgrade: it creates it from git config.');
