@@ -27,6 +27,7 @@
       "mcp__kanban__kanban_team",
       "mcp__kanban__kanban_lock",
       "mcp__kanban__kanban_unlock",
+      "mcp__kanban__kanban_cost",
       "mcp__kanban-worker__kanban_show",
       "mcp__kanban-worker__kanban_context",
       "mcp__kanban-worker__kanban_claim",
@@ -69,6 +70,25 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/worker-delegation.mjs\""
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/context-cap.mjs\""
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/context-cap.mjs\""
           }
         ]
       }

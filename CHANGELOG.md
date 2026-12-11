@@ -2,6 +2,17 @@
 
 Upgrade steps for each version: [docs/upgrade.md](docs/upgrade.md).
 
+## 0.13.0
+
+Cost controls. Measured on a long-running project, three quarters of the AI spend was long coordinator sessions carrying 300K tokens or more into every call; the ticket workers did every ticket for the rest. Cost follows context size, not work. This release caps it, measures it, and says which work is a ticket and which a short chat. Details: [docs/cost.md](docs/cost.md); rules: protocol section 13.
+
+### Added
+
+- **The context cap** (`scripts/hooks/context-cap.mjs`, Claude Code, `PreToolUse` and `UserPromptSubmit`): reads the size of the agent's last model call from its transcript. At 80% of the cap it tells the agent once to finish its step; at the cap it denies every tool that makes the context grow and leaves the wrap-up. The coordinator then writes what is open into the `STATE` block and the next session starts from the brief; a worker hands over `PAUSED` for a fresh one. `board.json` `"cost"`: `coordinator_context` and `worker_context` (default 200,000 tokens each), `warn_at` (0.8). The user turns it off for one session with `KANBAN_CONTEXT_CAP=off`.
+- **The cost report:** `ticket.mjs cost [--days] [--top] [--json]` and the MCP tool `kanban_cost`, from Claude Code's transcripts: coordinator sessions and workers with cost and context per call, the calls above the cap, cost per done ticket, the most expensive sessions and tickets, and what a session reads before any work. List prices built in; `cost.prices` adds models from gateways or other providers. `scripts/kanban/cost-lib.mjs`.
+- **The previous session's cost** at session start.
+- **The lane rule** (protocol 13.1, `AGENTS.md`, the coordinator skill): a one-file change of about 30 lines, or a question, is a new short chat on a medium-tier model; anything with acceptance criteria is a ticket; the coordinator does not implement, run builds, or read logs at length.
+
 ## 0.12.0
 
 Many developers on one board. Several developers, each with their own coordinator session and agents, share one board, with nothing but git. Board files merge by ticket; claims, leases, IDs, and environment locks are agreed on a shared state branch; a claim can get its own git worktree; and a one-way mirror keeps Jira up to date. Setup: [docs/team.md](docs/team.md) and [docs/jira-mirror.md](docs/jira-mirror.md); rules: protocol section 12.

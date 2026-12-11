@@ -148,7 +148,7 @@ if (tool === 'Agent' || tool === 'Task') {
 // The coordinator server ("kanban") is for the main session on the large tier; the worker servers live in
 // the ticket-worker-<tier> agents. The servers enforce the board rules; this checks who calls them.
 if (/^mcp__kanban(?:-worker[\w-]*)?__/.test(tool)) {
-  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify|kanban_decision_status|kanban_team)$/;
+  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify|kanban_decision_status|kanban_team|kanban_cost)$/;
   if (tool.startsWith('mcp__kanban__')) {
     if (isSub && !READ_ONLY.test(tool)) deny(`${tool} is coordinator work; a subagent never runs it (protocol 1.1, 6.5). Workers use their kanban-worker tools.`);
     if (!isSub && !READ_ONLY.test(tool) && !isCoordinator) deny(notCoordinator());

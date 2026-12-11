@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isContainer, tickets as flatten } from '../kanban/board-lib.mjs';
 import { TIERS, loadTierModels } from '../kanban/tier-policy.mjs';
+import { costConfig, kTok, money, scanTranscript, transcriptsDir } from '../kanban/cost-lib.mjs';
 
 const root = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
 const out = [];
@@ -53,6 +54,41 @@ if (fs.existsSync(boardFile)) {
     out.push('docs/kanban/board.json is not valid JSON. Run: node scripts/kanban/render-board.mjs');
   }
 }
+
+// What the previous session cost (protocol 13): its own calls and its workers', with the calls above the cap.
+try {
+  let input = '';
+  if (!process.stdin.isTTY) for await (const chunk of process.stdin) input += chunk;
+  const current = (() => {
+    try {
+      return JSON.parse(input).session_id ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const dir = transcriptsDir(root);
+  const board = fs.existsSync(boardFile) ? JSON.parse(fs.readFileSync(boardFile, 'utf8')) : null;
+  if (board && fs.existsSync(dir)) {
+    const last = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.jsonl') && f.slice(0, -6) !== current)
+      .map((f) => ({ f: path.join(dir, f), id: f.slice(0, -6), t: fs.statSync(path.join(dir, f)).mtimeMs, size: fs.statSync(path.join(dir, f)).size }))
+      .sort((a, b) => b.t - a.t)[0];
+    if (last && last.size < 200 * 1024 * 1024) {
+      const cfg = costConfig(board);
+      const s = await scanTranscript(last.f, cfg, { cap: cfg.coordinator_context });
+      const subDir = path.join(dir, last.id, 'subagents');
+      const subs = fs.existsSync(subDir) ? await Promise.all(fs.readdirSync(subDir).filter((f) => f.endsWith('.jsonl')).map((f) => scanTranscript(path.join(subDir, f), cfg, { cap: cfg.worker_context }))) : [];
+      const w = subs.filter((x) => x.calls);
+      if (s.calls) {
+        out.push(
+          `Last session (${String(s.first).slice(0, 10)}): ${money(s.cost)} in ${s.calls} calls, context per call ${kTok(s.contextSum / s.calls)} on average (cap ${kTok(cfg.coordinator_context)}${s.overCap ? `; ${s.overCap} calls above it cost ${money(s.overCapCost)}` : ''})` +
+            `${w.length ? `; its ${w.length} worker run${w.length === 1 ? '' : 's'} ${money(w.reduce((n, x) => n + x.cost, 0))}` : ''}. Details: ticket.mjs cost (kanban_cost).`,
+        );
+      }
+    }
+  }
+} catch {}
 
 const flags = path.join(root, 'docs', 'kanban', 'handovers', 'HANDOVERS.md');
 if (fs.existsSync(flags)) {

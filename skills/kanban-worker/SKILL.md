@@ -23,7 +23,8 @@ Your tools come from the `kanban-worker` server (in Claude Code, the `ticket-wor
    - `choices_made`: what the ticket did not say and what you chose, or `[]`;
    - `questions` for the user, and `flags_addressed` for each open FLAG on the ticket;
    - `design_check` when the ticket has `design.refs`: how the result matches each source file.
-7. If you cannot go on (missing dependency, failure outside your files, unclear or conflicting acceptance, a design you cannot build as drawn), `kanban_handover` with status `BLOCKED` and the `reason`, then stop.
+7. At the context cap (`board.json` `cost.worker_context`; in Claude Code a hook says when), hand over now: `PAUSED` with what is done and what is left, or `REVIEW` when every acceptance item is met and verify passed. A fresh worker continues from your note.
+8. If you cannot go on (missing dependency, failure outside your files, unclear or conflicting acceptance, a design you cannot build as drawn), `kanban_handover` with status `BLOCKED` and the `reason`, then stop.
 
 A finding about another ticket: `kanban_flag`. A verified project fact: write it into the findings folder, then `kanban_finding` with the `paths` it applies to. Never keep a project fact only in your tool's memory.
 

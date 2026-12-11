@@ -249,6 +249,7 @@ These environment variables are for the user. Agents never set them, and the pro
 | `KANBAN_ALLOW_TIER_EDIT=1` | Boards without `team.json`: the git `pre-commit` hook accepts staged changes to `tier_override` or `tiers.json`. Set it only for a commit you made yourself. With `team.json`, the developers vote instead. |
 | `KANBAN_ALLOW_MANUAL_EDIT=1` | The git `pre-commit` hook accepts a staged `board.json`, `board-archive.json`, `design.json`, or note that `ticket.mjs` did not write, for example after you resolved a merge conflict in it by hand. Set it only for a commit you made yourself. |
 | `KANBAN_ALLOW_ADR_ACCEPT=1` | Boards without `team.json`: the git `pre-commit` hook accepts a staged change that sets an ADR to an accepted status. Accepting an ADR is your decision (protocol 10.4). Set it only for a commit you made yourself. |
+| `KANBAN_CONTEXT_CAP=off` | Turns off the Claude Code context cap hook for this session (protocol 13.2). The session then grows, and every call costs more. |
 | `KANBAN_DELEGATE=off` | Disables the Claude Code `worker-delegation.mjs` hook and the `ticket.mjs` tier checks. Last resort. |
 | `CODEGRAPH_FIRST=strict` or `off` | CodeGraph-first hook mode (Claude Code). `strict` denies every code search until CodeGraph is used; `off` disables the hook. |
 

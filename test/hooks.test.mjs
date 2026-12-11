@@ -69,9 +69,9 @@ test('codegraph-first: the reminder is given once per agent, and not after CodeG
   assert.equal(run({ transcript_path: used, session_id: `used-${Date.now()}` }, { CODEGRAPH_FIRST: 'strict' }), '');
 });
 
-test('the template ships no UserPromptSubmit hook', () => {
+test('the only UserPromptSubmit hook is the context cap, which adds nothing below its warning line', () => {
   const settings = JSON.parse(fs.readFileSync(path.join(REPO, '.claude/settings.json'), 'utf8'));
-  assert.equal(settings.hooks.UserPromptSubmit, undefined);
+  assert.deepEqual(settings.hooks.UserPromptSubmit.flatMap((g) => g.hooks.map((h) => h.command)), ['node "$CLAUDE_PROJECT_DIR/scripts/hooks/context-cap.mjs"']);
   assert.ok(!fs.existsSync(path.join(REPO, 'scripts/hooks/prompt-context.mjs')));
 });
 
@@ -155,7 +155,7 @@ test('installer: upgrade replaces template-owned hooks, keeps the project\'s own
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const after = JSON.parse(fs.readFileSync(file, 'utf8'));
   const commands = (event) => (after.hooks[event] ?? []).flatMap((g) => g.hooks.map((h) => `${g.matcher ?? ''} ${h.command}`));
-  assert.deepEqual(commands('UserPromptSubmit'), [' codegraph.cmd prompt-hook'], 'the template hook is gone; the CodeGraph one is the user\'s to remove');
+  assert.deepEqual(commands('UserPromptSubmit').sort(), [' codegraph.cmd prompt-hook', ' node "$CLAUDE_PROJECT_DIR/scripts/hooks/context-cap.mjs"'], 'the old template hook is gone, the context cap is in; the CodeGraph one is the user\'s to remove');
   assert.match(r.stdout, /manual\s+\.claude\/settings\.json has a "codegraph prompt-hook" UserPromptSubmit hook/);
   assert.ok(commands('PreToolUse').some((c) => /^Bash node tools\/my-own-hook\.mjs$/.test(c)), 'the project hook stays');
   const delegation = commands('PreToolUse').filter((c) => c.includes('worker-delegation.mjs'));

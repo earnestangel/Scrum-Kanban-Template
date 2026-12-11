@@ -64,6 +64,7 @@ Servers start as `node scripts/kanban/mcp-server.mjs`, a path relative to the re
 | `kanban_ask` | both | a question card for the developers' vote, with options and an analysis of each ([voting-and-proof.md](voting-and-proof.md)) |
 | `kanban_decision_status` | both | a card's options, votes, and whether it passed |
 | `kanban_decision` | coordinator | `apply` a passed card; `new` for an `adr`, `design`, or `tier` card |
+| `kanban_cost` | coordinator | what the AI work cost, from the session logs: per session and ticket, context per call, the calls above the context cap ([cost.md](cost.md)) |
 | `kanban_team` | both | everyone's claims, expired claims, locks, and worktrees on the shared state ([team.md](team.md)) |
 | `kanban_renew` | worker | extends the lease of this ticket's shared claim (`kanban_verify` renews it too) |
 | `kanban_lock`, `kanban_unlock` | both | an environment lock before an apply or a deploy, released after |

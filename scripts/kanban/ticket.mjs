@@ -49,6 +49,7 @@
 //   node scripts/kanban/ticket.mjs share    init [--remote <name> | --local] [--lease-hours <n>] [--worktrees] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs worktree <ID> [--remove] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs stats    [--days <n>] [--json]
+//   node scripts/kanban/ticket.mjs cost     [--days <n>] [--top <n>] [--transcripts <dir>] [--json]   what the AI work cost
 //
 // --body - and --json - read from stdin. Flags shown with "..." repeat; a repeated list replaces the old one.
 // --terse (any command) prints only the result line and what needs attention: the output agents and the
@@ -114,6 +115,7 @@ import {
 } from './board-lib.mjs';
 import { DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, fileHash, isBuilt, loadLedger, refsOf, sourceDrift, ticketsByElement } from './design-lib.mjs';
 import { TIERS, TIERS_FILE, coordinatorMayRun, loadTierModels, modelFitsTier, requiredTier, tiersOfModel } from './tier-policy.mjs';
+import { costConfig, kTok, money, recentTranscripts, scanAll, transcriptsDir } from './cost-lib.mjs';
 import { STATE_DEFAULTS, StateError, claimProblem, developerId, leaseUntil, live, nextNumber, openStore, sharedConfig, teamLines } from './state-lib.mjs';
 import { HOW, KINDS, TEAM_FILE, loadProof, loadTeam, optionsOf, proofCard, proofFile, proofSummary, proofTally, readVotes, settings, summary, tally } from './vote-lib.mjs';
 
@@ -124,7 +126,7 @@ const terse = process.argv.includes('--terse');
 const argv = process.argv.slice(2).filter((a) => a !== '--terse');
 const cmd = argv[0];
 // Commands that take no ID.
-const NO_ID = ['stats', 'team'];
+const NO_ID = ['stats', 'team', 'cost'];
 const id = NO_ID.includes(cmd) ? cmd : argv[1];
 const rest = argv.slice(NO_ID.includes(cmd) ? 1 : 2);
 
@@ -170,6 +172,7 @@ const FLAGS = {
   finding: ['summary', 'paths', 'agent', 'model'],
   context: ['max-chars', 'budget'],
   stats: ['days', 'json'],
+  cost: ['days', 'top', 'transcripts', 'json'],
   show: [],
 };
 const LISTS = new Set(['file', 'symbol', 'entry-point', 'query', 'acceptance', 'requires', 'handover', 'set', 'supersedes', 'link', 'design-ref', 'adr', 'blocks', 'ticket', 'paths', 'option', 'voter']);
@@ -178,7 +181,7 @@ const REWORK_REASONS = ['acceptance', 'design', 'tests', 'scope', 'quality', 'ot
 // Local, never committed: verify logs and results, MCP usage (installer adds it to .gitignore).
 const LOCAL_DIR = '.kanban';
 // Flags without a value, per command.
-const BOOLS = { design: ['remove'], stats: ['json'], decision: ['apply', 'tiers'], proof: ['submit'], claim: ['worktree'], unlock: ['force'], share: ['local', 'worktrees'], worktree: ['remove'] };
+const BOOLS = { design: ['remove'], stats: ['json'], cost: ['json'], decision: ['apply', 'tiers'], proof: ['submit'], claim: ['worktree'], unlock: ['force'], share: ['local', 'worktrees'], worktree: ['remove'] };
 // "decision ... --adr" names one ADR and "--ticket" one ticket; "groom ... --adr" a list.
 const isList = (flag) => LISTS.has(flag) && !(cmd === 'decision' && ['adr', 'ticket'].includes(flag)) && !(cmd === 'element' && flag === 'adr');
 if (!FLAGS[cmd] || !id || id.startsWith('--')) {
@@ -537,6 +540,74 @@ if (cmd === 'archive' && id.toLowerCase() === 'all') {
   moveToArchive(targets);
   saveBoard();
   commit(`${targets.length} ticket${targets.length === 1 ? '' : 's'} archived. Records: ${ARCHIVE_FILE}. Notes: ${ARCHIVE_NOTE_DIR}/.${why}`);
+  process.exit(0);
+}
+
+// What the AI work cost (protocol 13), from Claude Code's transcripts of this project: coordinator sessions
+// and workers, context per call, the calls above the cap, cost per done ticket, the most expensive sessions.
+if (cmd === 'cost') {
+  const cfg = costConfig(board);
+  const days = Number(opts.days ?? 14);
+  const top = Number(opts.top ?? 5);
+  if (!(days > 0) || !(top >= 0)) fail('--days and --top need numbers above 0.');
+  const dir = opts.transcripts ? path.resolve(opts.transcripts) : transcriptsDir(root);
+  const runs = await scanAll(recentTranscripts(dir, days), cfg);
+  const main = runs.filter((r) => !r.worker);
+  const workers = runs.filter((r) => r.worker);
+  const sum = (l, k) => l.reduce((n, r) => n + r[k], 0);
+  const total = sum(runs, 'cost');
+  const since = new Date(Date.now() - days * 86400e3).toISOString();
+  const done = tickets(board).filter((t) => t.status === 'DONE' && t.done_at >= since && !isContainer(t, tickets(board))).length;
+  const median = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)] : 0);
+  const byTicket = {};
+  for (const w of workers) if (w.ticket) (byTicket[w.ticket] ??= { cost: 0, runs: 0 }), (byTicket[w.ticket].cost += w.cost), byTicket[w.ticket].runs++;
+  const unpriced = {};
+  for (const r of runs) for (const [m, n] of Object.entries(r.unpriced)) unpriced[m] = (unpriced[m] ?? 0) + n;
+  const group = (l, cap) => ({
+    runs: l.length,
+    cost: sum(l, 'cost'),
+    calls: sum(l, 'calls'),
+    context_avg: sum(l, 'calls') ? Math.round(sum(l, 'contextSum') / sum(l, 'calls')) : 0,
+    context_max: Math.max(0, ...l.map((r) => r.maxContext)),
+    cap,
+    over_cap_calls: sum(l, 'overCap'),
+    over_cap_cost: sum(l, 'overCapCost'),
+    run_median: median(l.map((r) => r.cost)),
+    start_median: median(l.map((r) => r.start ?? 0)),
+  });
+  const report = {
+    days,
+    transcripts: dir,
+    total,
+    coordinator: group(main, cfg.coordinator_context),
+    workers: group(workers, cfg.worker_context),
+    done_tickets: done,
+    per_done_ticket: done ? total / done : null,
+    sessions: main.sort((a, b) => b.cost - a.cost).slice(0, top).map((r) => ({ at: r.first, cost: r.cost, calls: r.calls, context_avg: Math.round(r.contextSum / r.calls), context_max: r.maxContext })),
+    tickets: Object.entries(byTicket).sort((a, b) => b[1].cost - a[1].cost).slice(0, top).map(([id, x]) => ({ id, ...x })),
+    unpriced,
+  };
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(0);
+  }
+  if (!runs.length) {
+    console.log(`No Claude Code transcripts in the last ${days} days in ${dir}. Other tools: the board tools' output is in .kanban/usage.jsonl (ticket.mjs stats).`);
+    process.exit(0);
+  }
+  const pct = (n) => (total ? `${Math.round((n / total) * 100)}%` : '0%');
+  const line = (name, g, unit) =>
+    `${name}: ${g.runs} ${unit}, ${money(g.cost)} (${pct(g.cost)}), ${g.calls} calls. Context per call: average ${kTok(g.context_avg)}, largest ${kTok(g.context_max)}. Above the ${kTok(g.cap)} cap: ${g.over_cap_calls} calls, ${money(g.over_cap_cost)}.`;
+  console.log(`AI cost, last ${days} days: ${money(total)} (list prices, board.json cost.prices; transcripts in ${dir})`);
+  console.log(`  ${line('Coordinator sessions', report.coordinator, 'sessions')}`);
+  console.log(`  ${line('Workers', report.workers, 'runs')} Median run ${money(report.workers.run_median)}.`);
+  console.log(`  Before any work, a session reads ${kTok(report.coordinator.start_median)} and a worker ${kTok(report.workers.start_median)} (median first call): system prompt, tool definitions, instructions. Every call carries it; fewer MCP servers and shorter instructions lower it.`);
+  if (done) console.log(`  ${done} tickets DONE in these days: ${money(total / done)} per ticket (${money(report.coordinator.cost / done)} coordinator, ${money(report.workers.cost / done)} workers).`);
+  if (report.sessions.length) console.log(`  Most expensive sessions: ${report.sessions.map((r) => `${String(r.at).slice(0, 10)} ${money(r.cost)} (${r.calls} calls, average ${kTok(r.context_avg)})`).join('; ')}`);
+  if (report.tickets.length) console.log(`  Most expensive tickets: ${report.tickets.map((x) => `${x.id} ${money(x.cost)}${x.runs > 1 ? ` (${x.runs} runs)` : ''}`).join('; ')}`);
+  if (Object.keys(unpriced).length) console.log(`  No price for: ${Object.entries(unpriced).map(([m, n]) => `${m} (${n} calls)`).join(', ')}. Add them to board.json cost.prices.`);
+  const over = report.coordinator.over_cap_cost + report.workers.over_cap_cost;
+  if (over > total * 0.25) console.log(`  ${pct(over)} of the cost came from calls above the cap. Shorter sessions cost less for the same work (protocol 13).`);
   process.exit(0);
 }
 

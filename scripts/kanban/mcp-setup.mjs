@@ -180,7 +180,8 @@ Your board tools come from the \`kanban-worker\` MCP server. They stamp your nam
 4. Implement exactly the acceptance items, in the ticket's \`context.files\`. A gap in look, wording, or behavior is a question for the user, not a choice.
 5. \`kanban_verify\` until it passes (it also renews a shared claim; on a long stretch without it, \`kanban_renew\`). Before an apply or a deploy to a shared environment, \`kanban_lock\` it, and \`kanban_unlock\` after. Never weaken, skip, or delete a test to make it pass.
 6. \`kanban_handover\` with status REVIEW: a summary, the files changed, one \`{ met, evidence }\` per acceptance item in order, \`choices_made\` ([] if none), questions, how each open flag was addressed, and \`design_check\` when the ticket has design refs.
-7. If you cannot go on (missing dependency, failure outside your files, unclear acceptance, a design you cannot build as drawn), \`kanban_handover\` with status BLOCKED and the reason, then stop.
+7. At the context cap (the hook says when), hand over at once: PAUSED with what is done and what is left, or REVIEW when every acceptance item is met and verify passed. A fresh worker continues from your note.
+8. If you cannot go on (missing dependency, failure outside your files, unclear acceptance, a design you cannot build as drawn), \`kanban_handover\` with status BLOCKED and the reason, then stop.
 
 Never edit \`docs/kanban/\` board files or handover notes by hand. Never commit, push, or open a PR. Project facts you verify go into the findings folder, indexed with \`kanban_finding\`, never into memory. The full procedure: \`kanban_protocol\` section 6.5.
 `;

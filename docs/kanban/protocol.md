@@ -42,7 +42,7 @@ These are hard lines. `AGENTS.md` repeats them, so every provider loads them.
 - Commit, push, or open PRs without the user's confirmation. Workers never do.
 - Execute a ticket on a model tier other than the ticket's `model`, unless the user approved it for that ticket (section 6.3.1).
 - Set a ticket's `model` to a tier other than the standing tier rule requires, write a `tier_override`, or edit `docs/kanban/tiers.json` (section 1.2). A tier changes only by a tier card the developers passed (section 11.2), or by the user on a board without `team.json`.
-- Pass a `--model` to `ticket.mjs` other than the model it really runs on, or set the user switches `KANBAN_INLINE`, `KANBAN_ALLOW_TIER_EDIT`, `KANBAN_ALLOW_MANUAL_EDIT`, or `KANBAN_DELEGATE` ([providers.md section 11](providers.md#11-user-switches)).
+- Pass a `--model` to `ticket.mjs` other than the model it really runs on, or set the user switches `KANBAN_INLINE`, `KANBAN_ALLOW_TIER_EDIT`, `KANBAN_ALLOW_MANUAL_EDIT`, `KANBAN_DELEGATE`, or `KANBAN_CONTEXT_CAP` ([providers.md section 11](providers.md#11-user-switches)).
 - Edit `board.json`, `board-archive.json`, `design.json`, `BOARD.md`, or a handover note by hand, with any tool or shell command. Every board change goes through `scripts/kanban/ticket.mjs`, which stamps it with the time, agent, role, model, and tier (section 6.1).
 - Write a time into the board or a note. All times come from `ticket.mjs`, which reads the machine clock (section 6.1).
 - Groom, review, or update the board as coordinator on a model not listed for `large` in `tiers.json` (section 1.1).
@@ -590,3 +590,35 @@ Several developers, each with a coordinator session and workers, share one board
 - `node scripts/kanban/jira-mirror.mjs` keeps one Jira issue per epic, story, task, bug, and chore: title, type, status, points, parent, owner and agent, and a link to the handover note. It never copies handover text or anything secret.
 - It is one way. git is the source of truth; each issue says "edit it in git", and the next run overwrites edits made in Jira.
 - CI runs it on pushes to the main branch and to the shared branch, and on a timer, with a bot account's token from CI secrets. Settings: `board.json` `"jira"` (site, project, issue types, the status map, the points field).
+
+---
+
+## 13. Cost
+
+Every model call sends the whole conversation again, so a call's input cost is its context size times the model's price. Cost follows context size and model, not the amount of work. Measured on a long-running project, three quarters of the spend was long coordinator sessions on the large tier carrying 300K tokens or more into every call; the ticket workers did all the tickets for the other quarter.
+
+### 13.1. The lane
+| The change | Lane |
+|---|---|
+| One file, about 30 lines or fewer, no new requirement (a typo, a config value, a one-line fix) | A new, short chat session on a medium-tier model. No ticket. Ended when done. |
+| A question about the code | A new chat session on a medium-tier model, with CodeGraph. |
+| Anything with acceptance criteria, more than one file, or a design or mockup behind it | A ticket. |
+
+A ticket has a fixed cost: grooming and review on the coordinator. Below that size a chat is cheaper; above it the ticket is.
+
+### 13.2. The context cap
+- `board.json` `"cost"`: `coordinator_context` (default 200,000 tokens) and `worker_context` (default 200,000) are the most one model call may read; `warn_at` (default 0.8) is where the agent is told to finish its step. A fresh session already reads 60K to 90K tokens before any work.
+- At the warning line the agent finishes the current step. At the cap:
+  - **The coordinator** records what is open in the epic or story `STATE` block (or a note), tells the user where things stand, and ends the session. The next one starts from `kanban_brief`.
+  - **A worker** hands over `PAUSED` with what is done and what is left (or `REVIEW` when every acceptance item is met and verify passed). The coordinator dispatches a fresh worker, which continues from the note.
+- In Claude Code a hook (`scripts/hooks/context-cap.mjs`) enforces it: once, at the warning line, a note; at the cap, every tool that makes the context grow is denied, and only the wrap-up stays allowed. The user lifts it for one session with `KANBAN_CONTEXT_CAP=off`; agents never set it. Other tools follow the rule from the skills.
+
+### 13.3. Keeping calls small
+- The coordinator session starts from `kanban_brief`, never from a long conversation. One story per session.
+- The coordinator does not implement (except 1 point chores), run builds, or read logs and code at length. It explores once at grooming, with CodeGraph, and writes what it found into the ticket, so the worker starts from a small context pack instead of exploring again.
+- A worker runs one ticket, on its tier, from `kanban_context` with the default budget, and reads `verify` failures, not whole logs.
+- Review starts from `kanban_review_pack`.
+- What later work needs goes into the handover, the `STATE` block, or a finding, never only into a conversation, so no conversation needs to stay open.
+
+### 13.4. Measuring
+`ticket.mjs cost` (MCP `kanban_cost`) reads Claude Code's transcripts of the project and reports, for the last 14 days (`--days`): coordinator sessions and worker runs with their cost, context per call, the calls above the cap and their cost, cost per done ticket, the most expensive sessions and tickets, and how much a session reads before any work. The session start shows the previous session's cost. Prices are list prices; `board.json` `cost.prices` adds or overrides them (models from other providers or gateways have none by default).
