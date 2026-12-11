@@ -13,7 +13,8 @@ The tools below are the `kanban` MCP server. Without MCP, each one is a `node sc
 
 1. `kanban_brief` (`render-board.mjs --check`). Tell the user what waits on them before new work: open decision cards, cards that passed, story proof waiting on approval.
 2. A card that passed: `kanban_decision` with `apply`. A story whose proof has changes requested: `kanban_proof_status` turns them into tasks; groom them.
-3. A ticket `IN_PROGRESS` that this session did not claim: ask the user whether its agent is still running. If not, `ticket.mjs recover <ID>` (protocol 5.3).
+3. A shared board (`board.json` `shared`): the brief lists the other developers' claims, expired claims (`ticket.mjs recover <ID>` frees one), locks, and worktrees. Do not dispatch a ticket whose files another live claim holds; `claim` refuses it anyway.
+4. A ticket `IN_PROGRESS` that this session did not claim: ask the user whether its agent is still running. If not, `ticket.mjs recover <ID>` (protocol 5.3).
 
 ## Groom (protocol 3)
 
@@ -42,7 +43,8 @@ The tools below are the `kanban` MCP server. Without MCP, each one is a `node sc
 1. `kanban_state` for the epic first (what is true now), and a **Digest** in the story's STATE before it is archived.
 2. A story with a `proof_cmd`: `kanban_submit_proof` once every ticket is DONE, then `kanban_proof_status` until the developers approved it. Changes requested become tasks under the story; submit again once they are DONE.
 3. `kanban_close` with a **Knowledge** line (findings written, or `none`) and a **Design** line.
-4. Stop and ask the user before commit, push, or PR. Then `kanban_archive` (`all` keeps the board small).
+4. A ticket worked in a worktree: once it is DONE, ask the user to merge its branch, then `ticket.mjs worktree <ID> --remove`.
+5. Stop and ask the user before commit, push, or PR. Then `kanban_archive` (`all` keeps the board small).
 
 ## Never
 

@@ -1,8 +1,16 @@
 #!/bin/sh
-# Keep the CodeGraph index current after branch switches, pulls, and rebases.
+# After a merge or a pull: render BOARD.md again (the kanban-ours merge driver kept your side of it, protocol 12.1),
+# and keep the CodeGraph index current.
 # Installed by: git config core.hooksPath scripts/git-hooks
-# Runs in the background so git is not slowed down.
-[ -f "$(git rev-parse --show-toplevel)/.codegraph/codegraph.db" ] || exit 0
+root="$(git rev-parse --show-toplevel)"
+if [ -f "$root/docs/kanban/board.json" ] && command -v node >/dev/null 2>&1; then
+  if ! git -C "$root" diff --quiet HEAD@{1} HEAD -- docs/kanban/board.json 2>/dev/null; then
+    node "$root/scripts/kanban/render-board.mjs" >/dev/null 2>&1 &&
+      ! git -C "$root" diff --quiet -- docs/kanban/BOARD.md &&
+      echo "post-merge: docs/kanban/BOARD.md rendered again from the merged board.json; commit it."
+  fi
+fi
+[ -f "$root/.codegraph/codegraph.db" ] || exit 0
 command -v codegraph >/dev/null 2>&1 || exit 0
-(codegraph sync -q "$(git rev-parse --show-toplevel)" >/dev/null 2>&1 &)
+(codegraph sync -q "$root" >/dev/null 2>&1 &)
 exit 0

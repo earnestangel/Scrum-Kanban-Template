@@ -206,7 +206,7 @@ The coordinator owns every `BLOCKED` ticket. It resolves the cause or asks the u
 
 ### 5.1. WIP Invariant
 - **At most `wip_limit` tickets are `IN_PROGRESS` on the whole board** (default 1; only the user changes it), whichever agents hold them. Containers do not count (section 4.1). `assignee` names the agent (for example `claude`, `gemini`, `codex`).
-- All work happens in the main checkout. There are no worktrees. With `wip_limit` above 1, tickets in progress at the same time must be independent: every `requires` ticket `DONE` and no file in common. The coordinator tells each worker which files the other owns; a worker that needs one of them hands over `BLOCKED`.
+- All work happens in the main checkout, unless the shared state makes a worktree per claim (section 12.4). With `wip_limit` above 1, tickets in progress at the same time must be independent: every `requires` ticket `DONE` and no file in common. The coordinator tells each worker which files the other owns; a worker that needs one of them hands over `BLOCKED`.
 - WIP 1 is the default because serial work in one checkout is the one model that every AI provider supports: no subagents, no worktree isolation, and no file-locking between agents. It also lets different providers take turns on the same board.
 - `render-board.mjs` enforces the limit and requires `assignee` and `claimed_at` on the active ticket.
 
@@ -549,3 +549,44 @@ Every story with a `proof_cmd` carries proof of its acceptance: screenshots and 
 - **The commit is never blocked by a decision.** The git `pre-commit` check warns when a staged change sets an ADR to accepted, changes a `tier_override` or `tiers.json`, or records a new design hash without a passed card. The commit goes ahead.
 - **The writer.** `ticket.mjs` makes these changes only from a passed card (`decision --apply`).
 - **The merge.** `node scripts/kanban/precommit-check.mjs --ci <base>` runs on every pull request (the `kanban-board.yml` workflow; any CI). It fails when the change has one of the changes above without a passed card, a card recorded as passed that its signed votes do not pass, or a design file that differs from its recorded hash. Make it a required check, so the pull request cannot merge.
+
+---
+
+## 12. Many Developers
+
+Several developers, each with a coordinator session and workers, share one board. git carries everything; there is no service to run. A board shared by one developer works the same, and a board without shared state works as before.
+
+### 12.1. Merging board files
+- `board.json`, `board-archive.json`, and `design.json` merge ticket by ticket (`scripts/kanban/merge-board.mjs`, registered by `.gitattributes` and `node scripts/kanban/git-setup.mjs`). A field one side changed takes that side; a field both sides changed takes the side whose ticket changed later, and the merge says so.
+- Handover notes keep both sides' new entries, in time order. `HANDOVERS.md` keeps both sides' lines. `BOARD.md` keeps your side during the merge, and the `post-merge` hook renders it again: commit it.
+- Every developer runs `node scripts/kanban/git-setup.mjs` once per clone. git does not take merge drivers from the repository.
+
+### 12.2. Shared state
+`ticket.mjs share init` (the coordinator, once per board) turns it on: `board.json` `"shared"` names the branch (default `kanban/state`) and the remote (default `origin`; `--local` for one machine). The branch holds no code: live claims, environment locks, worktrees, the last number used per ID prefix, and the Jira map.
+
+- Every write is a compare-and-swap: fetch the branch, check the rule on its tip, commit on that tip, push without force. A rejected push means someone wrote first; the command starts again.
+- New ticket numbers (`create`) and decision numbers (`decision new`) are taken from the shared counter, so two developers never get the same ID.
+- The branch must be pushable by every developer, protected against force pushes, and excluded from CI builds (a claim is a push).
+
+### 12.3. Claims and leases
+- `claim` records the claim on the shared branch before the board changes: the developer (owner), the agent (assignee), its model and tier, its branch, and its write set (`context.files`).
+- `claim` refuses a ticket another developer's agent holds, a ticket whose files overlap the files of another live claim, and more than `wip_per_developer` (default `wip_limit`) claims of one developer, or `wip_team` for the team.
+- A claim has a lease (`lease_hours`, default 2). Each `verify` renews it when less than half is left; `renew` (MCP `kanban_renew`) renews it on a long stretch without verify. A handover releases it.
+- An expired lease is an orphan: the brief lists it, and `recover` frees it. `recover` refuses a claim whose lease is still live and that belongs to another developer.
+- `ticket.mjs team` (MCP `kanban_team`) shows everyone's claims, expired claims, locks, and worktrees. The session brief (`kanban_brief`) shows them too.
+- Lease times come from each machine's clock. The lease is long enough that small clock differences do not matter.
+
+### 12.4. Worktrees
+- With `"worktrees": true` in `"shared"` (`share init --worktrees`), or `claim --worktree`, a claim makes a git worktree on `feature/<ID>-<slug>` (`fix/` for a bug, `chore/` for a chore), next to the checkout in `<checkout>.worktrees/<ID>`, with the board and scripts as they are in the checkout. The claim is made there.
+- The worker runs every command from the worktree and edits only files in it. `context`, `show`, `verify`, `handover`, `review-pack`, `review`, `renew`, `recover`, and a new `claim` of that ticket, run from the main checkout, run in its worktree by themselves.
+- The Claude Code hooks check a file against the board of the checkout it is in.
+- Once the ticket is `DONE`, the user merges its branch (the merge drivers handle the board files), then the coordinator removes the worktree: `ticket.mjs worktree <ID> --remove`. The branch stays.
+
+### 12.5. Environment locks
+- Before an apply, a deploy, or anything else only one ticket may do at a time, the agent takes a lock: `ticket.mjs lock <name> --for <ID>` (MCP `kanban_lock`), and releases it after: `unlock <name>` (`kanban_unlock`).
+- A lock has a lease like a claim (`--hours`). Only its owner unlocks it, or someone with `--force` and the owner's agreement.
+
+### 12.6. Jira mirror
+- `node scripts/kanban/jira-mirror.mjs` keeps one Jira issue per epic, story, task, bug, and chore: title, type, status, points, parent, owner and agent, and a link to the handover note. It never copies handover text or anything secret.
+- It is one way. git is the source of truth; each issue says "edit it in git", and the next run overwrites edits made in Jira.
+- CI runs it on pushes to the main branch and to the shared branch, and on a timer, with a bot account's token from CI secrets. Settings: `board.json` `"jira"` (site, project, issue types, the status map, the points field).

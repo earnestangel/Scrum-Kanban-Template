@@ -31,6 +31,15 @@ To upgrade from a local clone of the template (for example a branch that is not 
 
 `upgrade` never touches your tickets' own fields, `tier_override`, or your text outside the marked blocks.
 
+## 0.12.0
+
+1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`, then `doctor`. The upgrade adds the merge lines to `.gitattributes` and registers the merge drivers in your clone.
+2. Every other developer, after pulling: `node scripts/kanban/git-setup.mjs` once in their clone.
+3. When a second developer joins: the coordinator runs `node scripts/kanban/ticket.mjs share init ...` and commits `board.json`. On the git host, allow pushes to `kanban/state`, block force pushes to it, and exclude it from CI builds ([docs/team.md](team.md) section 2). An existing `.github/workflows/kanban-board.yml` is kept: add `branches-ignore: [kanban/state]` under `push`.
+4. Optional: `"jira"` in `board.json` and a CI job for the mirror ([docs/jira-mirror.md](jira-mirror.md)).
+
+Without `share init` nothing changes for a single developer, except that board files now merge by ticket.
+
 ## 0.11.0
 
 1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`, then `doctor`. The upgrade creates `docs/kanban/team.json` with you as its one developer.

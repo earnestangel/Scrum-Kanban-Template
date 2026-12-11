@@ -203,7 +203,7 @@ test('mcp-server: role-scoped tools; a worker runs a ticket with tool calls only
   ]);
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const names = list.result.tools.map((t) => t.name);
-  assert.deepEqual(names.sort(), ['kanban_ask', 'kanban_claim', 'kanban_context', 'kanban_decision_status', 'kanban_finding', 'kanban_flag', 'kanban_handover', 'kanban_protocol', 'kanban_show', 'kanban_verify']);
+  assert.deepEqual(names.sort(), ['kanban_ask', 'kanban_claim', 'kanban_context', 'kanban_decision_status', 'kanban_finding', 'kanban_flag', 'kanban_handover', 'kanban_lock', 'kanban_protocol', 'kanban_renew', 'kanban_show', 'kanban_team', 'kanban_unlock', 'kanban_verify']);
   const [context, claimed, verified, handed, groom, protocol] = calls;
   assert.match(text(context), /# Context pack: TASK-001/);
   assert.equal(text(claimed), 'TASK-001 claimed by medium-worker on claude-sonnet-5-5 (tier medium).');

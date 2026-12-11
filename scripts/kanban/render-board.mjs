@@ -8,6 +8,9 @@
 // After the result line it prints the session brief: what waits on the user, ADRs that are not accepted,
 // containers ready to close, and design files that changed (protocol 5.3).
 //
+// --fetch (the session brief, kanban_brief) first fetches the shared board state, so the brief shows the team's
+// claims, locks, and worktrees as they are now (protocol 12); without it, as last fetched.
+//
 // --from-ticket is passed by ticket.mjs only: a changed design file is then a warning, so a worker can still
 // hand over. Without it (session start, pre-commit, CI) a changed design file is an error.
 
@@ -19,6 +22,7 @@ import {
   loadArchive, parseNote, readNote, stateProblems, tickets, velocity,
 } from './board-lib.mjs';
 import { ADR_STATES, DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, fileHash, isBuilt, loadLedger, sourceDrift, ticketsByElement } from './design-lib.mjs';
+import { developerId, openStore, sharedConfig, teamLines } from './state-lib.mjs';
 import { KINDS, TEAM_FILE, loadProof, loadTeam, proofCard, proofSummary, proofTally, readVotes, settings, summary as cardSummary, tally } from './vote-lib.mjs';
 import { TIERS as MODELS, TIERS_FILE, coordinatorMayRun, loadTierModels, modelFitsTier, requiredTier, tierProblem } from './tier-policy.mjs';
 
@@ -255,6 +259,18 @@ for (const d of Array.isArray(board.decisions_closed) ? board.decisions_closed :
 }
 if (board.proof !== undefined && (typeof board.proof !== 'object' || Array.isArray(board.proof) || !['local', 'ci', undefined].includes(board.proof?.runner))) errors.push('board.json: "proof" is { required, runner: local|ci, ci_cmd, dir }');
 if (team.problem) errors.push(`${TEAM_FILE}: ${team.problem}`);
+if (board.shared !== undefined && (typeof board.shared !== 'object' || Array.isArray(board.shared) || typeof (board.shared?.branch ?? 'kanban/state') !== 'string')) errors.push('board.json: "shared" is { branch, remote, lease_hours, ... }; set it with: ticket.mjs share init');
+// The team's claims, locks, and worktrees (protocol 12), for the brief only: BOARD.md does not depend on them.
+const teamBrief = [];
+const shared = sharedConfig(board);
+if (shared && !fromTicket) {
+  try {
+    const store = openStore(root, shared);
+    const f = process.argv.includes('--fetch') ? store.fetch() : { ok: true };
+    if (!f.ok) teamBrief.push(`Shared state: could not fetch ${shared.remote}/${shared.branch} (${f.error.split('\n')[0]}); showing the last state fetched.`);
+    teamBrief.push(...teamLines(store.snapshot(), developerId(root, team)));
+  } catch {}
+}
 // The developers' votes, without signature checks: the brief only reports; decision --apply and the merge check verify.
 const tallies = new Map(team.exists ? decisions.map((d) => [d.id, tally(d, readVotes(root, d.id, team, { verify: false }), team)]) : []);
 const toClose = all.filter((t) => container(t) && t.status === 'REVIEW');
@@ -475,6 +491,7 @@ const brief = [
   ...(decisions.length && !fromTicket ? [`Waiting on the ${team.exists ? "developers' vote" : 'user'} (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}: ${d.question} (${team.exists ? `${cardSummary(d, tallies.get(d.id))}; ` : ''}blocks ${(d.blocks ?? []).join(', ') || 'nothing'})`)] : []),
   ...(passed.length ? [`Passed, to apply (ticket.mjs decision <DEC-ID> --apply): ${passed.join(', ')}`] : []),
   ...(fromTicket ? [] : proofLines),
+  ...teamBrief,
   ...(waitingAdrs.size ? ['ADRs not accepted; the tickets that depend on them cannot be claimed (only the user accepts an ADR):', ...[...waitingAdrs].map(([id, ids]) => `  ${adrOf(id).file} (${adrOf(id).status ?? 'no status'}): ${[...new Set(ids)].join(', ')}`)] : []),
   ...(toClose.length ? [`Ready to close, after asking the user (protocol 8.2): ${toClose.map((t) => t.id).join(', ')}`] : []),
   ...(fromTicket ? [] : driftLines),

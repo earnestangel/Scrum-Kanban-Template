@@ -68,7 +68,7 @@ const TOOLS = {
     roles: ['coordinator'],
     description: 'Session brief: validates the board and lists what waits on the user, ADRs not accepted, stories and epics ready to close, changed design files. Run it at session start.',
     properties: {},
-    argv: () => ({ script: 'render-board.mjs', args: ['--check'] }),
+    argv: () => ({ script: 'render-board.mjs', args: ['--check', '--fetch'] }),
   },
   kanban_show: {
     roles: ['worker', 'coordinator'],
@@ -274,6 +274,33 @@ const TOOLS = {
       if (a.action === 'resolve') return { args: ['decision', need(a, 'id'), '--resolve', need(a, 'answer'), ...actor()] };
       return { args: ['decision', need(a, 'id'), ...need(a, 'blocks').flatMap((b) => ['--blocks', b]), ...actor()] };
     },
+  },
+  kanban_renew: {
+    roles: ['worker'],
+    description: "Extends the lease of this ticket's shared claim (when the board shares its state between developers). kanban_verify renews it too; call this on a long stretch without verify, so the claim does not expire.",
+    properties: { id: ID },
+    required: ['id'],
+    argv: (a) => ({ args: ['renew', a.id] }),
+  },
+  kanban_team: {
+    roles: ['worker', 'coordinator'],
+    description: "What the other developers' agents hold on the shared board state: live claims with their files' owners, expired claims, environment locks, worktrees.",
+    properties: {},
+    argv: () => ({ args: ['team'] }),
+  },
+  kanban_lock: {
+    roles: ['worker', 'coordinator'],
+    description: 'Takes an environment lock before an apply, a deploy, or anything else only one ticket may do at a time (for example an account or a shared stack). Refused while another holds it; unlock when done.',
+    properties: { name: str('The lock, for example the environment name.'), ticket: ID, hours: S('number', 'Lease in hours; default: the board lease.') },
+    required: ['name', 'ticket'],
+    argv: (a) => ({ args: ['lock', a.name, '--for', a.ticket, ...(a.hours ? ['--hours', String(a.hours)] : []), '--agent', agent] }),
+  },
+  kanban_unlock: {
+    roles: ['worker', 'coordinator'],
+    description: 'Releases an environment lock this developer holds.',
+    properties: { name: str('The lock.') },
+    required: ['name'],
+    argv: (a) => ({ args: ['unlock', a.name, '--agent', agent] }),
   },
   kanban_ask: {
     roles: ['worker', 'coordinator'],
