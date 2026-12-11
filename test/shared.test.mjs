@@ -200,7 +200,10 @@ test('merge drivers: two branches that changed different tickets and the same no
   const b = sb.board();
   assert.deepEqual([b.tasks[0].title, b.tasks[1].title], ['Renamed by one', 'Renamed by two']);
   const note = sb.read('docs/kanban/handovers/TASK-001.md');
-  assert.match(note, /## AMEND .*[\s\S]*## FLAG .*from TASK-002/, "both sides' entries, in time order");
+  // Both sides' entries, after the entries they shared (in time order; the same second keeps the branches' order).
+  assert.match(note, /## GROOMING [\s\S]*## AMEND /);
+  assert.match(note, /## GROOMING [\s\S]*## FLAG .*from TASK-002/);
+  assert.equal(note.match(/^## /gm).length, 3);
   ok(sb.render(['--check']));
 });
 
