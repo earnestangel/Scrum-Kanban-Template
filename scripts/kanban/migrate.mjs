@@ -87,6 +87,8 @@ const schema = () => ({
   decisions_pending: [],
   // Story proof (protocol 11.5): required makes every story need an approved proof run to close.
   proof: { required: false, runner: 'local', ci_cmd: null, dir: 'test-results' },
+  // The context cap (protocol 13.2): the most tokens one model call may read before the agent wraps up.
+  cost: { coordinator_context: 200000, worker_context: 200000, warn_at: 0.8 },
   _ticket_template: TICKET_TEMPLATE,
   ...Object.fromEntries(Object.keys(GROUPS).map((g) => [g, []])),
 });

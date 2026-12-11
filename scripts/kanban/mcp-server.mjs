@@ -275,6 +275,12 @@ const TOOLS = {
       return { args: ['decision', need(a, 'id'), ...need(a, 'blocks').flatMap((b) => ['--blocks', b]), ...actor()] };
     },
   },
+  kanban_cost: {
+    roles: ['coordinator'],
+    description: "What the AI work on this board cost, from Claude Code's transcripts: coordinator sessions and workers, context per call, the calls above the context cap, cost per done ticket, the most expensive sessions and tickets.",
+    properties: { days: S('integer', 'Days back, default 14.') },
+    argv: (a) => ({ args: ['cost', ...(a.days ? ['--days', String(a.days)] : [])] }),
+  },
   kanban_renew: {
     roles: ['worker'],
     description: "Extends the lease of this ticket's shared claim (when the board shares its state between developers). kanban_verify renews it too; call this on a long stretch without verify, so the claim does not expire.",

@@ -31,6 +31,13 @@ To upgrade from a local clone of the template (for example a branch that is not 
 
 `upgrade` never touches your tickets' own fields, `tier_override`, or your text outside the marked blocks.
 
+## 0.13.0
+
+1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`. It adds the context cap hook to `.claude/settings.json` and `"cost"` to `board.json`.
+2. `node scripts/kanban/ticket.mjs cost --days 30`: your baseline. Look at the context per call of the coordinator sessions and the cost above the cap.
+3. Restart Claude Code. From now on a session that reaches 200K tokens per call is stopped at the wrap-up; set `board.json` `cost.coordinator_context` and `worker_context` to your own limits, or `KANBAN_CONTEXT_CAP=off` for a session that must go on.
+4. After two weeks, run the report again and compare.
+
 ## 0.12.0
 
 1. `npx github:earnestangel/Scrum-Kanban-Template upgrade`, then `doctor`. The upgrade adds the merge lines to `.gitattributes` and registers the merge drivers in your clone.

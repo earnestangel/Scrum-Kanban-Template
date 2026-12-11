@@ -16,10 +16,11 @@ Hard lines for every agent, on every provider (protocol section 1.3).
 - Execute a ticket on a model tier other than the ticket's `model`, unless the user approved it for that ticket.
 - Pick a tier by judgment. The standing rule decides: Story or Epic `large`, 1 pt `small`, every other ticket `medium` (protocol section 1.2). A `tier_override` or a `docs/kanban/tiers.json` change comes only from a tier card the developers passed.
 - Groom, review, or update the board as coordinator on a model not listed for `large` in `docs/kanban/tiers.json`.
-- Pass a `--model` other than the model it really runs on, or set the user switches `KANBAN_INLINE`, `KANBAN_ALLOW_TIER_EDIT`, `KANBAN_ALLOW_MANUAL_EDIT`, `KANBAN_ALLOW_ADR_ACCEPT`, `KANBAN_DELEGATE`.
+- Pass a `--model` other than the model it really runs on, or set the user switches `KANBAN_INLINE`, `KANBAN_ALLOW_TIER_EDIT`, `KANBAN_ALLOW_MANUAL_EDIT`, `KANBAN_ALLOW_ADR_ACCEPT`, `KANBAN_DELEGATE`, `KANBAN_CONTEXT_CAP`.
 - Set the status or points of an epic, or of a story that has children. They follow the children (protocol section 4.1).
 - Build something other than the design, or leave part of it out, without an accepted ADR. Only the developers accept an ADR, by vote (protocol sections 10.4, 11). A gap in the ticket or the design is a question for them (`kanban_ask`), never a choice.
 - Vote, sign a vote, or write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `docs/kanban/team.json`. Only the developers vote, on the web board (protocol section 11.4).
+- Keep a session going past its context cap (`board.json` `cost`, protocol section 13): the coordinator wraps up into the `STATE` block and the user starts a new session; a worker hands over `PAUSED`.
 - Keep a project fact only in a provider's private memory. Project facts go into the findings folder, indexed in `docs/kanban/KNOWLEDGE.md` (`kanban_finding`). Provider memory holds the user's preferences only (protocol section 6.7).
 
 **The coordinator MUST NOT** execute a ticket itself (exception: a 1 point mechanical chore, recorded with claim and handover), or edit files outside `docs/kanban/` and the `coordinator_paths` globs while a ticket is `IN_PROGRESS`.
@@ -40,6 +41,7 @@ The workflow is provider-agnostic: Claude Code, Codex, Gemini CLI, opencode, and
 - Several developers share the board through the `kanban/state` branch when `board.json` has `shared` (protocol section 12): claims, leases, locks, IDs. `kanban_team` shows the others' work; take `kanban_lock` before an apply or a deploy.
 - To start a ticket while `wip_limit` tickets are active: **stop and ask the user** whether to `PAUSE` or `ABANDON` one. Parallel tickets need disjoint files.
 - A worker that cannot go on hands over `BLOCKED` with the reason and stops. The coordinator resolves it or asks the user.
+- **The lane** (protocol section 13.1): a one-file change of about 30 lines, or a question about the code, is a new short chat on a medium-tier model; anything with acceptance criteria is a ticket. The coordinator does not implement, run builds, or read logs at length.
 - Every session starts with `kanban_brief` (`node scripts/kanban/render-board.mjs --check`). Tell the user what waits on them before new work (protocol sections 5.3, 5.4).
 
 ### 1.4. Definitions (protocol section 3)

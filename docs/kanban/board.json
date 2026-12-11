@@ -17,6 +17,11 @@
     "ci_cmd": null,
     "dir": "test-results"
   },
+  "cost": {
+    "coordinator_context": 200000,
+    "worker_context": 200000,
+    "warn_at": 0.8
+  },
   "_ticket_template": {
     "id": "TASK-001",
     "title": "Short imperative title",
