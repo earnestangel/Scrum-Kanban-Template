@@ -14,16 +14,17 @@ Hard lines for every agent, on every provider (protocol section 1.3).
 - Search code before running the ticket's `context.codegraph_queries`, when `.codegraph/` exists.
 - Commit, push, or open PRs without the user's confirmation. Workers never do.
 - Execute a ticket on a model tier other than the ticket's `model`, unless the user approved it for that ticket.
-- Pick a tier by judgment. The standing rule decides: Story or Epic `large`, 1 pt `small`, every other ticket `medium` (protocol section 1.2). Only the user writes a `tier_override` or edits `docs/kanban/tiers.json`.
+- Pick a tier by judgment. The standing rule decides: Story or Epic `large`, 1 pt `small`, every other ticket `medium` (protocol section 1.2). A `tier_override` or a `docs/kanban/tiers.json` change comes only from a tier card the developers passed.
 - Groom, review, or update the board as coordinator on a model not listed for `large` in `docs/kanban/tiers.json`.
 - Pass a `--model` other than the model it really runs on, or set the user switches `KANBAN_INLINE`, `KANBAN_ALLOW_TIER_EDIT`, `KANBAN_ALLOW_MANUAL_EDIT`, `KANBAN_ALLOW_ADR_ACCEPT`, `KANBAN_DELEGATE`.
 - Set the status or points of an epic, or of a story that has children. They follow the children (protocol section 4.1).
-- Build something other than the design, or leave part of it out, without an ADR the user accepted. Only the user accepts an ADR (protocol section 10.4). A gap in the design is a question for the user, never a choice.
+- Build something other than the design, or leave part of it out, without an accepted ADR. Only the developers accept an ADR, by vote (protocol sections 10.4, 11). A gap in the ticket or the design is a question for them (`kanban_ask`), never a choice.
+- Vote, sign a vote, or write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `docs/kanban/team.json`. Only the developers vote, on the web board (protocol section 11.4).
 - Keep a project fact only in a provider's private memory. Project facts go into the findings folder, indexed in `docs/kanban/KNOWLEDGE.md` (`kanban_finding`). Provider memory holds the user's preferences only (protocol section 6.7).
 
 **The coordinator MUST NOT** execute a ticket itself (exception: a 1 point mechanical chore, recorded with claim and handover), or edit files outside `docs/kanban/` and the `coordinator_paths` globs while a ticket is `IN_PROGRESS`.
 
-**The coordinator MUST** keep `BOARD.md` rendered, groom before `TODO`, reconcile orphaned claims at session start, resolve or escalate every `BLOCKED` ticket, check the Definition of Done before `DONE`, keep every open epic and story `STATE` true, record what waits on the user with `decision`, check tickets against the design sources at grooming and review, and stop and ask the user when an Epic or Story completes.
+**The coordinator MUST** keep `BOARD.md` rendered, groom before `TODO`, reconcile orphaned claims at session start, resolve or escalate every `BLOCKED` ticket, check the Definition of Done before `DONE`, keep every open epic and story `STATE` true, raise what waits on the developers as a decision card (`kanban_ask`) and apply the cards they passed, submit a story's proof once its tickets are done, check tickets against the design sources at grooming and review, and stop and ask the user when an Epic or Story completes.
 
 ### 1.2. Roles and tools
 The workflow is provider-agnostic: Claude Code, Codex, Gemini CLI, opencode, and any agent that reads `AGENTS.md` run the same steps.
@@ -43,12 +44,12 @@ The workflow is provider-agnostic: Claude Code, Codex, Gemini CLI, opencode, and
 ### 1.4. Definitions (protocol section 3)
 - **Groomed** (`TODO`): Fibonacci points, `model`, `context`, `acceptance`, `verify_cmd`, a `GROOMING` entry, and a design link once the board declares design sources.
 - **Review**: `verify` passed since the claim, every acceptance item met with evidence, every `FLAG` addressed, choices made listed, a **Design check** with design sources.
-- **Done**: the coordinator reran `verify`, checked acceptance against the diff, and wrote the review (`REWORK` needs a reason). A story or epic closes with `close` and a **Knowledge** line.
+- **Done**: the coordinator reran `verify`, checked acceptance against the diff, and wrote the review (`REWORK` needs a reason). A story or epic closes with `close` and a **Knowledge** line; a story with a `proof_cmd`, once the developers approved its proof run (protocol section 11.5).
 
 ### 1.5. Board files
 - `docs/kanban/board.json` is the only source of truth; `BOARD.md` is generated. Notes in `docs/kanban/handovers/` are append-only, except the `STATE` block of epics and stories.
 - Branches `feature/|fix/|chore/<TICKET-ID>-<slug>`, PRs target `develop`.
-- Reference: `docs/kanban/providers.md` (tools, models, switches), `docs/kanban/tiers.json` (user-owned), `docs/kanban/KNOWLEDGE.md` (findings), `docs/kanban/design.json` (design ledger), [README](https://github.com/earnestangel/Scrum-Kanban-Template#readme).
+- Reference: `docs/kanban/providers.md` (tools, models, switches), `docs/kanban/tiers.json` (user-owned), `docs/kanban/team.json` (the developers who vote), `docs/kanban/KNOWLEDGE.md` (findings), `docs/kanban/design.json` (design ledger), [README](https://github.com/earnestangel/Scrum-Kanban-Template#readme).
 
 <!-- scrum-kanban:end -->
 

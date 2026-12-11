@@ -24,15 +24,22 @@
 //   node scripts/kanban/ticket.mjs close    <EPIC|STORY> --agent <name> --model <model-id> --body <file|-> | --text <md>
 //   node scripts/kanban/ticket.mjs archive  <STORY|ID|all> --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs recover  <ID> --coordinator <name> --model <model-id>
-//   node scripts/kanban/ticket.mjs decision new --question <text> --blocks <ID>... [--adr <ADR-ID>] --agent <name> --model <model-id>
-//   node scripts/kanban/ticket.mjs decision <DEC-ID> --resolve <the user's answer> --agent <name> --model <model-id>
+//   node scripts/kanban/ticket.mjs decision <DEC-ID> --apply --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs decision <DEC-ID> --blocks <ID>... --agent <name> --model <model-id>
+//   node scripts/kanban/ticket.mjs decision <DEC-ID> --resolve <the user's answer> ...   (only a board without docs/kanban/team.json)
+//   node scripts/kanban/ticket.mjs proof    <STORY> --submit --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs design   <path|all> [--remove] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs element  new|<D-ID> [--title <text>] [--source <path>] [--state planned|built|deferred|deviated] [--adr <ADR-ID>]
 //                                           [--note <text>] [--ticket <ID>]... [--json <file|->] --agent <name> --model <model-id>
 // Anyone:
 //   node scripts/kanban/ticket.mjs note     <TARGET-ID> --type FLAG --from <SOURCE-ID> --agent <name> [--model <model-id>] --summary <text> [--link <ID>|children]... --body <file|-> | --text <md>
 //   node scripts/kanban/ticket.mjs finding  <file> --summary <one line> [--paths <glob>]... --agent <name>
+//   node scripts/kanban/ticket.mjs decision new --question <text> [--option "<label> :: <analysis>"]... --blocks <ID>... [--voter <developer>]... --agent <name> [--model <model-id>]
+//   node scripts/kanban/ticket.mjs decision new --kind adr --adr <ADR-ID> | --kind design --path <file> | --kind tier --ticket <ID> --tier small|medium|large|none | --kind tier --tiers
+//                                           [--blocks <ID>...] --agent <name> [--model <model-id>]
+//   node scripts/kanban/ticket.mjs decision <DEC-ID>          the card: options, votes, and whether it passed
+//   node scripts/kanban/ticket.mjs proof    <STORY>           the story's proof run and its approvals (with --agent and --model, the
+//                                                             coordinator also records requested changes as tasks)
 //   node scripts/kanban/ticket.mjs show     <ID>
 //   node scripts/kanban/ticket.mjs stats    [--days <n>] [--json]
 //
@@ -67,13 +74,21 @@
 // restored and the command fails. It records a hash of each file it wrote in docs/kanban/.script-writes.json,
 // which the git pre-commit check compares with the staged files.
 //
+// Decision cards (protocol 11): what waits on the developers. Anyone raises a card (agents with kanban_ask);
+// only developers vote, on the web board, and a vote is a file signed with their key (docs/kanban/votes/).
+// A card passes by the one developer's vote, by consensus, by majority after the deadline, or by the product
+// owner's tie-break (scripts/kanban/vote-lib.mjs). decision --apply makes a passed card's change, and is the
+// only way the board accepts an ADR, takes a changed design source, or sets a tier_override: adr, design and
+// tier cards. proof --submit runs a story's proof_cmd (scripts/kanban/proof.mjs); the developers approve the
+// result on the web board, and close refuses the story until they did.
+//
 // Tier checks (protocol 1.2, 6.3.1). --model is the model ID the agent runs on, as its tool reports it.
 // - claim: the model must be listed for the ticket's tier in docs/kanban/tiers.json, unless the user listed
 //   the ticket in KANBAN_INLINE (comma-separated IDs), or the ticket is a 1 point chore and the model is
 //   listed for "large" (the coordinator may run it itself).
 // - Coordinator commands: the model must be listed for the "large" tier.
-// KANBAN_DELEGATE=off (set by the user) skips the tier checks. This command never reads or writes
-// "tier_override" or tiers.json: only the user changes those.
+// KANBAN_DELEGATE=off (set by the user) skips the tier checks. This command writes "tier_override" only from
+// a tier card the developers passed, and never writes tiers.json.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -81,11 +96,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ARCHIVE_FILE, ARCHIVE_NOTE_DIR, BOARD_FILE, CLOSED, DESIGN_FILE, DIGEST_MAX_LINES, FIB, GROUPS, HANDOVER_DIR, KNOWLEDGE_FILE, STUB_FIELDS, deriveContainers, digestLines,
-  findTicket, formatHeader, groomingProblems, hasLabel, isContainer, labelValue, liveTickets, loadArchive, loadBoard, nowIso, parseNote, readNote, recordScriptWrites, stamp, stateProblems,
-  tickets, toIso, velocity, withState,
+  contentHash, findTicket, formatHeader, groomingProblems, hasLabel, isContainer, labelValue, liveTickets, loadArchive, loadBoard, nowIso, parseNote, readNote, recordScriptWrites, stamp,
+  stateProblems, tickets, toIso, velocity, withState,
 } from './board-lib.mjs';
 import { DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, fileHash, isBuilt, loadLedger, refsOf, sourceDrift, ticketsByElement } from './design-lib.mjs';
 import { TIERS, TIERS_FILE, coordinatorMayRun, loadTierModels, modelFitsTier, requiredTier, tiersOfModel } from './tier-policy.mjs';
+import { HOW, KINDS, TEAM_FILE, loadProof, loadTeam, optionsOf, proofCard, proofFile, proofSummary, proofTally, readVotes, settings, summary, tally } from './vote-lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
@@ -114,13 +130,14 @@ const FLAGS = {
   verify: ['timeout', 'tail'],
   recover: ['coordinator', 'model'],
   create: ['title', 'parent', 'points', 'order', 'description', ...ACTOR],
-  groom: ['points', 'order', 'file', 'symbol', 'entry-point', 'query', 'acceptance', 'verify-cmd', 'requires', 'handover', 'design-ref', 'design-na', 'adr', 'design-reviewed', 'json', ...ENTRY, ...ACTOR],
+  groom: ['points', 'order', 'file', 'symbol', 'entry-point', 'query', 'acceptance', 'verify-cmd', 'proof-cmd', 'requires', 'handover', 'design-ref', 'design-na', 'adr', 'design-reviewed', 'json', ...ENTRY, ...ACTOR],
   edit: ['set', 'json', 'reason', ...ACTOR],
   status: ['to', 'reason', ...ACTOR],
   state: [...ENTRY, ...ACTOR],
   close: [...ENTRY, ...ACTOR],
   archive: [...ACTOR],
-  decision: ['question', 'blocks', 'adr', 'resolve', ...ACTOR],
+  decision: ['question', 'blocks', 'adr', 'resolve', 'kind', 'option', 'voter', 'ticket', 'tier', 'path', 'tiers', 'apply', ...ACTOR],
+  proof: ['submit', ...ACTOR],
   design: ['remove', ...ACTOR],
   element: ['title', 'source', 'state', 'adr', 'note', 'ticket', 'json', ...ACTOR],
   finding: ['summary', 'paths', 'agent', 'model'],
@@ -128,15 +145,15 @@ const FLAGS = {
   stats: ['days', 'json'],
   show: [],
 };
-const LISTS = new Set(['file', 'symbol', 'entry-point', 'query', 'acceptance', 'requires', 'handover', 'set', 'supersedes', 'link', 'design-ref', 'adr', 'blocks', 'ticket', 'paths']);
+const LISTS = new Set(['file', 'symbol', 'entry-point', 'query', 'acceptance', 'requires', 'handover', 'set', 'supersedes', 'link', 'design-ref', 'adr', 'blocks', 'ticket', 'paths', 'option', 'voter']);
 // Why a ticket went back to TODO (review --outcome REWORK --reason). ticket.mjs stats counts them.
 const REWORK_REASONS = ['acceptance', 'design', 'tests', 'scope', 'quality', 'other'];
 // Local, never committed: verify logs and results, MCP usage (installer adds it to .gitignore).
 const LOCAL_DIR = '.kanban';
 // Flags without a value, per command.
-const BOOLS = { design: ['remove'], stats: ['json'] };
-// "decision ... --adr" names one ADR; "groom ... --adr" a list.
-const isList = (flag) => LISTS.has(flag) && !(cmd === 'decision' && flag === 'adr') && !(cmd === 'element' && flag === 'adr');
+const BOOLS = { design: ['remove'], stats: ['json'], decision: ['apply', 'tiers'], proof: ['submit'] };
+// "decision ... --adr" names one ADR and "--ticket" one ticket; "groom ... --adr" a list.
+const isList = (flag) => LISTS.has(flag) && !(cmd === 'decision' && ['adr', 'ticket'].includes(flag)) && !(cmd === 'element' && flag === 'adr');
 if (!FLAGS[cmd] || !id || id.startsWith('--')) {
   const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split(/\r?\n/).slice(1);
   console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
@@ -182,6 +199,10 @@ try {
 }
 const tierModels = loadTierModels(root);
 if (tierModels.problem) fail(`${TIERS_FILE}: ${tierModels.problem}. Ask the user to fix it.`);
+// The developers who vote (protocol 11.1). Without team.json the board has no votes: decisions are resolved
+// with --resolve, as before 0.11.
+const team = loadTeam(root);
+if (team.problem && ['decision', 'proof', 'close'].includes(cmd)) fail(`${TEAM_FILE}: ${team.problem}. Ask the developers to fix it.`);
 const checksOff = process.env.KANBAN_DELEGATE === 'off';
 const inline = (process.env.KANBAN_INLINE ?? '').split(',').map((s) => s.trim()).includes(id);
 const listed = (want) => tierModels.models[want].join(', ');
@@ -342,7 +363,10 @@ function userGates(t) {
   for (let p = findTicket(board, t.parent ?? ''); p && !line.includes(p.id); p = findTicket(board, p.parent ?? '')) line.push(p.id);
   for (const d of board.decisions_pending ?? []) {
     const hit = line.find((x) => (d.blocks ?? []).includes(x));
-    if (hit) out.push(`decision ${d.id} waits on the user${hit === t.id ? '' : ` (it blocks ${hit})`}: ${d.question}`);
+    if (!hit) continue;
+    const via = hit === t.id ? '' : ` (it blocks ${hit})`;
+    if (!team.exists) out.push(`decision ${d.id} waits on the user${via}: ${d.question}`);
+    else out.push(`decision ${d.id} waits on the developers' vote${via}: ${d.question}. It is ${summary(d, tally(d, readVotes(root, d.id, team, { verify: false }), team))}; once it passed, the coordinator runs: ticket.mjs decision ${d.id} --apply`);
   }
   if (!adr.problem) {
     for (const a of adrsOf(t, elementsById).map((x) => adrInfo(root, adr, x))) {
@@ -507,18 +531,26 @@ if (cmd === 'stats') {
 if (cmd === 'create') {
   const actor = coordinator('Creating a ticket');
   need('title');
+  const { rec, parent } = newTicket(id, opts, actor);
+  saveBoard();
+  commit(`${rec.id} created in BACKLOG${parent ? ` under ${parent.id}` : ''}. Groom it with: node scripts/kanban/ticket.mjs groom ${rec.id} ...`);
+  process.exit(0);
+}
+
+// A new BACKLOG ticket. spec: a type (task, story, ...) or a full unused ID. f: title, parent, points, order, description.
+function newTicket(spec, f, actor) {
   const PREFIX = { epic: 'EPIC', story: 'STORY', task: 'TASK', chore: 'CHORE', bug: 'BUG' };
   // IDs are unique over the board, the archive, and both note folders (protocol 9.1).
   const ids = new Set([...tickets(board).map((x) => x.id), ...Object.keys(GROUPS).flatMap((g) => (archive[g] ?? []).map((x) => x.id))]);
   const free = (tid) => !ids.has(tid) && !fs.existsSync(notePath(tid)) && !fs.existsSync(archivedNotePath(tid));
-  let type = Object.keys(PREFIX).find((k) => id.toUpperCase().startsWith(`${PREFIX[k]}-`));
-  let newId = id.toUpperCase();
+  let type = Object.keys(PREFIX).find((k) => spec.toUpperCase().startsWith(`${PREFIX[k]}-`));
+  let newId = spec.toUpperCase();
   if (/^[A-Z]+-\d+$/.test(newId)) {
-    if (!type) fail(`unknown ID prefix in "${id}"; use ${Object.values(PREFIX).join(', ')}.`);
+    if (!type) fail(`unknown ID prefix in "${spec}"; use ${Object.values(PREFIX).join(', ')}.`);
     if (!free(newId)) fail(`${newId} is already used${ids.has(newId) ? ' on the board or in the archive' : ` by handovers/${newId}.md`}. IDs are never reused (protocol 9.1).`);
   } else {
-    type = id.toLowerCase();
-    if (!PREFIX[type]) fail(`unknown type "${id}"; use ${Object.keys(PREFIX).join(', ')}, or a full ID such as TASK-007.`);
+    type = spec.toLowerCase();
+    if (!PREFIX[type]) fail(`unknown type "${spec}"; use ${Object.keys(PREFIX).join(', ')}, or a full ID such as TASK-007.`);
     const used = [...ids].map((x) => x.match(new RegExp(`^${PREFIX[type]}-(\\d+)$`))?.[1]).filter(Boolean);
     const top = used.sort((a, b) => Number(a) - Number(b)).at(-1);
     let n = top ? Number(top) + 1 : 1;
@@ -526,17 +558,17 @@ if (cmd === 'create') {
     while (!free(`${PREFIX[type]}-${String(n).padStart(width, '0')}`)) n++;
     newId = `${PREFIX[type]}-${String(n).padStart(width, '0')}`;
   }
-  const parent = opts.parent ? findTicket(board, opts.parent) : null;
-  if (opts.parent && !parent) fail(`--parent ${opts.parent} is not on the board.`);
-  if (parent?.archived) fail(`--parent ${opts.parent} is archived.`);
+  const parent = f.parent ? findTicket(board, f.parent) : null;
+  if (f.parent && !parent) fail(`--parent ${f.parent} is not on the board.`);
+  if (parent?.archived) fail(`--parent ${f.parent} is archived.`);
   if (type === 'task' && !parent) fail('a task needs --parent <STORY-ID>.');
   const rec = {
     id: newId,
-    title: opts.title,
-    description: opts.description ?? null,
+    title: f.title,
+    description: f.description ?? null,
     status: 'BACKLOG',
-    points: opts.points === undefined ? null : points(opts.points),
-    order: opts.order === undefined ? null : Number.isFinite(Number(opts.order)) ? Number(opts.order) : fail(`--order must be a number, not "${opts.order}".`),
+    points: f.points === undefined ? null : points(f.points),
+    order: f.order === undefined ? null : Number.isFinite(Number(f.order)) ? Number(f.order) : fail(`--order must be a number, not "${f.order}".`),
     parent: parent?.id ?? null,
     children: [],
     requires: [],
@@ -572,46 +604,259 @@ if (cmd === 'create') {
     parent.children = [...new Set([...(parent.children ?? []), newId])];
     stamp(parent, actor);
   }
-  saveBoard();
-  commit(`${newId} created in BACKLOG${parent ? ` under ${parent.id}` : ''}. Groom it with: node scripts/kanban/ticket.mjs groom ${newId} ...`);
-  process.exit(0);
+  return { rec, parent };
 }
 
-// What waits on the user, in one list (protocol 5.4).
-if (cmd === 'decision') {
-  const actor = coordinator('Recording a decision');
+// ---------- decision cards (protocol 11; without team.json, protocol 5.4 as before 0.11) ----------
+const DEC_ID = /^DEC-\d+$/i;
+const pendingCard = (cid) => (board.decisions_pending ?? []).find((d) => d.id === String(cid).toUpperCase());
+const closedCard = (cid) => (board.decisions_closed ?? []).find((d) => d.id === String(cid).toUpperCase());
+const cardTally = (card, verify = true) => tally(card, readVotes(root, card.id, team, { verify }), team);
+const sameChange = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// Open tickets that build an element of a design source, or depend on an ADR.
+const openTickets = (pred) => liveTickets(board).filter(({ rec, type }) => !rec.archived && type !== 'epic' && !CLOSED.includes(rec.status) && pred(rec)).map(({ rec }) => rec.id);
+// The actor who raises a card: any agent (workers ask with kanban_ask), stamped with its role by model.
+function raiser() {
+  if (!opts.agent) fail('decision new needs --agent');
+  const large = opts.model && fitsTier(opts.model, 'large');
+  return { name: opts.agent, role: large ? 'coordinator' : 'worker', model: opts.model ?? null, tier: opts.model ? actorTier(opts.model, large ? 'large' : 'medium') : null };
+}
+// "Label :: analysis" → { id: A, label, analysis }.
+const parseOptions = (list) =>
+  list.map((o, i) => {
+    const [label, ...rest] = String(o).split('::');
+    if (!label.trim()) fail(`--option "${o}" needs a label: "<label> :: <analysis>".`);
+    return { id: String.fromCharCode(65 + i), label: label.trim(), ...(rest.length && rest.join('::').trim() ? { analysis: rest.join('::').trim() } : {}) };
+  });
+// Opens a card. fields: kind, question, options, blocks, adr, change, voters.
+function raiseCard(fields, actor) {
   board.decisions_pending ??= [];
+  board.decisions_seq = (board.decisions_seq ?? 0) + 1;
+  const raised = nowIso();
+  const card = {
+    id: `DEC-${String(board.decisions_seq).padStart(3, '0')}`,
+    ...(team.exists ? { kind: fields.kind ?? 'question' } : {}),
+    question: fields.question.trim().replace(/\s+/g, ' '),
+    ...(fields.options?.length ? { options: fields.options } : {}),
+    blocks: fields.blocks ?? [],
+    adr: fields.adr ?? null,
+    ...(fields.change ? { change: fields.change } : {}),
+    ...(fields.voters?.length ? { voters: fields.voters } : {}),
+    raised_at: raised,
+    raised_by: actor.name,
+    ...(team.exists ? { deadline: new Date(Date.parse(raised) + team.deadline_hours * 3600e3).toISOString().replace(/\.\d+Z$/, 'Z') } : {}),
+  };
+  board.decisions_pending.push(card);
+  return card;
+}
+const voteHint = (card) => `${card.id} is open for the developers' vote on the web board (npm run board:web), until ${card.deadline}`;
+
+// A changed design source (protocol 10.5): every open ticket that implements one of its elements is stale.
+function rerecord(have, sha256, actor) {
+  const at = nowIso();
+  const mine = new Set(ledger.elements.filter((e) => e.source === have.path).map((e) => e.id));
+  const stale = [];
+  for (const g of Object.keys(GROUPS)) {
+    for (const rec of board[g] ?? []) {
+      if (rec.archived || CLOSED.includes(rec.status) || !refsOf(rec).some((r) => mine.has(r))) continue;
+      rec.design = { ...rec.design, stale: { source: have.path, at } };
+      stamp(rec, actor);
+      stale.push(rec.id);
+    }
+  }
+  Object.assign(have, { sha256, recorded_at: at, recorded_by: actor.name });
+  return `${have.path} changed and was re-recorded (${sha256.slice(0, 12)}). ${stale.length ? `Regroom, then clear with groom <ID> --design-reviewed "<text>": ${stale.join(', ')}.` : 'No open ticket references it.'}`;
+}
+// With a team, a changed design source is taken only by a passed design card (protocol 11.2).
+function designCard(p, sha256, actor) {
+  const open = (board.decisions_pending ?? []).find((d) => d.kind === 'design' && d.change?.path === p && d.change?.sha256 === sha256);
+  if (open) return `${p} changed (${sha256.slice(0, 12)}); ${open.id} votes on it: ${summary(open, cardTally(open, false))}. Once it passed: ticket.mjs decision ${open.id} --apply`;
+  const mine = new Set(ledger.elements.filter((e) => e.source === p).map((e) => e.id));
+  const card = raiseCard({ kind: 'design', question: `Accept the changed design source ${p} (${sha256.slice(0, 12)})? Open tickets that build its elements are regroomed against it.`, blocks: openTickets((rec) => refsOf(rec).some((r) => mine.has(r))), change: { path: p, sha256 } }, actor);
+  return `${p} changed (${sha256.slice(0, 12)}). ${voteHint(card)}. Once it passed: ticket.mjs decision ${card.id} --apply`;
+}
+
+// Makes the change of a passed card, records the outcome in the notes of what it blocked, and closes it.
+function applyCard(card, t, actor) {
+  const out = [];
+  const opt = optionsOf(card).find((o) => o.id === t.choice);
+  const accepted = card.kind === 'question' || !card.kind || t.choice === 'accept';
+  const how = HOW[t.how];
+  if (accepted && card.kind === 'adr') {
+    const info = adrInfo(root, adr, card.change?.adr ?? card.adr);
+    if (!info.file) fail(`${card.id}: no ADR file for ${card.change?.adr ?? card.adr} in ${adr.dir}/.`);
+    const f = path.join(root, info.file);
+    const text = current(f);
+    const m = adr.re?.exec(text);
+    if (!m) fail(`${info.file} has no status line the board can read (adr.status_pattern). Fix the file, then apply ${card.id} again.`);
+    const word = board.adr?.accepted?.[0] ?? 'Accepted';
+    const at = m.index + m[0].lastIndexOf(m[1]);
+    if (!info.accepted) put(f, text.slice(0, at) + word + text.slice(at + m[1].length));
+    out.push(`${info.file} is ${word}.`);
+  }
+  if (accepted && card.kind === 'design') {
+    const have = (board.design_sources ?? []).find((s) => s.path === card.change.path);
+    if (!have) fail(`${card.change.path} is no longer a design source.`);
+    const abs = path.join(root, card.change.path);
+    const now = fs.existsSync(abs) ? fileHash(abs) : null;
+    if (now !== card.change.sha256) fail(`${card.change.path} changed again since ${card.id} was raised (${String(now).slice(0, 12)}, the card is for ${card.change.sha256.slice(0, 12)}). Raise a new card with: ticket.mjs design ${card.change.path}`);
+    out.push(rerecord(have, card.change.sha256, actor));
+  }
+  if (accepted && card.kind === 'tier') {
+    if (card.change?.ticket) {
+      const rec = findTicket(board, card.change.ticket);
+      if (!rec || rec.archived) fail(`${card.change.ticket} is not on the board.`);
+      rec.tier_override = card.change.tier ? { tier: card.change.tier, reason: `${card.id}, passed ${how}` } : null;
+      if (rec.points !== null || isContainer(typedOf(rec), tickets(board))) rec.model = requiredTier(typedOf(rec));
+      stamp(rec, actor);
+      out.push(`${rec.id} runs on the ${requiredTier(typedOf(rec))} tier.`);
+    } else {
+      const abs = path.join(root, TIERS_FILE);
+      const now = fs.existsSync(abs) ? contentHash(fs.readFileSync(abs, 'utf8')) : null;
+      if (now !== card.change?.sha256) fail(`${TIERS_FILE} changed again since ${card.id} was raised. Raise a new card with: ticket.mjs decision new --kind tier --tiers ...`);
+      out.push(`${TIERS_FILE} (${now.slice(0, 12)}) is approved; commit it.`);
+    }
+  }
+  if (!accepted) out.push(card.kind === 'design' ? `Rejected: restore ${card.change.path} to the recorded design (${(board.design_sources ?? []).find((s) => s.path === card.change.path)?.sha256.slice(0, 12)}).` : 'Rejected: nothing changes.');
+  const answer =
+    card.kind === 'question' && t.choice === 'answer'
+      ? t.comments.filter((c) => c.choice === 'answer').map((c) => `- ${c.voter}: ${c.comment}`).join('\n') || '(no comment)'
+      : `${t.choice}: ${opt?.label ?? t.choice}${opt?.analysis ? ` (${opt.analysis})` : ''}`;
+  const votes = Object.entries(t.cast).map(([v, c]) => `${v}: ${c}`).join(', ');
+  const comments = t.comments.filter((c) => !(card.kind === 'question' && t.choice === 'answer' && c.choice === 'answer')).map((c) => `- ${c.voter} (${c.choice}): ${c.comment}`);
+  const text = [
+    `**Question** (${card.id}, ${card.kind ?? 'question'}, raised ${card.raised_at} by ${card.raised_by ?? 'unknown'})`,
+    card.question,
+    '',
+    '**Decided**',
+    answer,
+    '',
+    `Passed ${how}. Votes: ${votes || 'none'}.${t.tiebreak ? ` Tie broken by ${t.tiebreak.by}${t.tiebreak.comment ? `: ${t.tiebreak.comment}` : ''}.` : ''}`,
+    ...(comments.length ? ['', '**Comments**', ...comments] : []),
+    ...(card.adr ? ['', `**ADR:** ${card.adr}`] : []),
+    ...(out.length ? ['', `**Result:** ${out.join(' ')}`] : []),
+  ].join('\n');
+  for (const b of card.blocks ?? []) {
+    const rec = findTicket(board, b);
+    if (!rec || rec.archived) continue;
+    appendEntry(b, formatHeader('DECISION', `${actor.name} (${opts.model})`, 'RESOLVED'), text);
+    stamp(rec, actor);
+  }
+  board.decisions_pending = board.decisions_pending.filter((d) => d !== card);
+  (board.decisions_closed ??= []).push({ ...card, outcome: { choice: t.choice, how: t.how, votes: t.cast, ...(t.tiebreak ? { tiebreak_by: t.tiebreak.by } : {}), closed_at: nowIso(), applied_by: actor.name } });
+  return out;
+}
+
+if (cmd === 'decision') {
+  board.decisions_pending ??= [];
+  // Raise a card. Anyone may: an agent asks, the developers decide.
   if (id.toLowerCase() === 'new') {
-    need('question', 'blocks');
-    for (const b of opts.blocks) if (!findTicket(board, b)) fail(`--blocks ${b} is not on the board.`);
-    board.decisions_seq = (board.decisions_seq ?? 0) + 1;
-    const dec = { id: `DEC-${String(board.decisions_seq).padStart(3, '0')}`, question: opts.question.trim().replace(/\s+/g, ' '), blocks: opts.blocks, adr: opts.adr ?? null, raised_at: nowIso(), raised_by: actor.name };
-    board.decisions_pending.push(dec);
+    const actor = raiser();
+    const kind = opts.kind ?? 'question';
+    if (!KINDS.includes(kind)) fail(`--kind is one of ${KINDS.join(', ')}, not "${kind}".`);
+    if (kind !== 'question' && !team.exists) fail(`${kind === 'adr' ? 'an' : 'a'} ${kind} card needs ${TEAM_FILE}, the developers who vote (protocol 11.1). Without it, the user makes this change by hand.`);
+    if (kind !== 'question' && opts.option) fail(`a ${kind} card has the options accept and reject; --option is for a question.`);
+    for (const b of opts.blocks ?? []) if (!findTicket(board, b)) fail(`--blocks ${b} is not on the board.`);
+    for (const v of opts.voter ?? []) if (!team.developers.some((d) => d.id === v)) fail(`--voter ${v} is not a developer in ${TEAM_FILE}.`);
+    const f = { kind, question: opts.question, blocks: opts.blocks, adr: opts.adr ?? null, options: opts.option ? parseOptions(opts.option) : null, voters: opts.voter };
+    if (kind === 'question') {
+      need('question', 'blocks');
+    } else if (kind === 'adr') {
+      need('adr');
+      if (adr.problem) fail(`board.json adr: ${adr.problem}`);
+      const info = adrInfo(root, adr, opts.adr);
+      if (!info.file) fail(`no ADR file for ${opts.adr} in ${adr.dir}/.`);
+      if (info.accepted) fail(`${info.file} is already ${info.status}.`);
+      f.question ??= `Accept ${info.file} (now "${info.status ?? 'no status'}")?`;
+      f.change = { adr: opts.adr };
+      f.blocks ??= openTickets((rec) => adrsOf(rec, elementsById).some((a) => adrInfo(root, adr, a).file === info.file));
+    } else if (kind === 'design') {
+      need('path');
+      const p = path.relative(root, path.resolve(root, opts.path)).replace(/\\/g, '/');
+      const have = (board.design_sources ?? []).find((s) => s.path === p);
+      if (!have) fail(`${p} is not a design source. Record a new one with: ticket.mjs design ${p}`);
+      const sha256 = fs.existsSync(path.join(root, p)) ? fileHash(path.join(root, p)) : fail(`${p} does not exist.`);
+      if (sha256 === have.sha256) fail(`${p} is unchanged since it was recorded.`);
+      saveBoard();
+      commit(designCard(p, sha256, actor));
+      process.exit(0);
+    } else if (opts.tiers) {
+      const abs = path.join(root, TIERS_FILE);
+      if (!fs.existsSync(abs)) fail(`${TIERS_FILE} does not exist.`);
+      const sha256 = contentHash(fs.readFileSync(abs, 'utf8'));
+      f.question ??= `Use the changed ${TIERS_FILE} (${sha256.slice(0, 12)}), which decides which models count as each tier? git diff ${TIERS_FILE} shows the change.`;
+      f.change = { file: TIERS_FILE, sha256 };
+    } else {
+      need('ticket', 'tier');
+      const rec = findTicket(board, opts.ticket);
+      if (!rec || rec.archived) fail(`--ticket ${opts.ticket} is not on the board.`);
+      const tierWant = opts.tier === 'none' ? null : TIERS.includes(opts.tier) ? opts.tier : fail(`--tier is one of ${TIERS.join(', ')}, or none to remove the override.`);
+      f.question ??= tierWant ? `Run ${rec.id} on the ${tierWant} tier instead of ${requiredTier(typedOf(rec))}?` : `Remove the tier override of ${rec.id} (now ${requiredTier(typedOf(rec))}), so the standing rule decides?`;
+      f.change = { ticket: rec.id, tier: tierWant };
+      f.blocks ??= [];
+    }
+    const dup = board.decisions_pending.find((d) => (d.kind ?? 'question') === kind && f.change && sameChange(d.change, f.change));
+    if (dup) fail(`${dup.id} already votes on this: ${dup.question}`);
+    const card = raiseCard(f, actor);
     saveBoard();
-    commit(`${dec.id} waits on the user and blocks ${dec.blocks.join(', ')}. Resolve it with: ticket.mjs decision ${dec.id} --resolve "<the user's answer>" ...`);
-  } else if (opts.blocks && !opts.resolve) {
+    if (!team.exists) commit(`${card.id} waits on the user and blocks ${card.blocks.join(', ')}. Resolve it with: ticket.mjs decision ${card.id} --resolve "<the user's answer>" ...`);
+    else commit(`${voteHint(card)}, ${card.voters?.length ?? team.developers.length} voter${(card.voters?.length ?? team.developers.length) === 1 ? '' : 's'}${card.blocks.length ? `, blocks ${card.blocks.join(', ')}` : ''}. Check it with: ticket.mjs decision ${card.id}`);
+    process.exit(0);
+  }
+  if (!DEC_ID.test(id)) fail(`decision takes "new" or a DEC-ID, not "${id}".`);
+  const card = pendingCard(id);
+  // The card and its votes. Anyone may read it.
+  if (!opts.apply && !opts.blocks && opts.resolve === undefined) {
+    const done = closedCard(id);
+    if (done) {
+      console.log(`${done.id} closed ${done.outcome.closed_at}: ${done.outcome.choice} ${HOW[done.outcome.how] ?? ''}. ${done.question}`);
+      process.exit(0);
+    }
+    if (!card) fail(`${id} is not a decision on this board.`);
+    if (!team.exists) {
+      console.log(`${card.id} waits on the user: ${card.question} (blocks ${(card.blocks ?? []).join(', ')})`);
+      process.exit(0);
+    }
+    const t = cardTally(card);
+    console.log(`${card.id} (${card.kind ?? 'question'}) ${summary(card, t)}${t.state === 'passed' ? `; apply it with: ticket.mjs decision ${card.id} --apply` : ''}`);
+    console.log(`  ${card.question}`);
+    for (const o of optionsOf(card)) console.log(`  ${o.id}: ${o.label}${o.analysis ? ` (${o.analysis})` : ''}${t.counts[o.id] ? `, ${t.counts[o.id]} vote${t.counts[o.id] === 1 ? '' : 's'}` : ''}`);
+    if (!terse) {
+      for (const c of t.comments) console.log(`  ${c.voter} (${c.choice}): ${c.comment}`);
+      if (card.blocks?.length) console.log(`  Blocks ${card.blocks.join(', ')}.`);
+    }
+    for (const p of t.invalid) console.log(`  Not counted: ${p}`);
+    process.exit(0);
+  }
+  const actor = coordinator('Recording a decision');
+  if (!card) fail(`${id} is not in decisions_pending.`);
+  if (opts.blocks && !opts.apply && opts.resolve === undefined) {
     // A ticket split or regroomed: the decision now blocks other tickets.
-    const dec = board.decisions_pending.find((d) => d.id === id.toUpperCase());
-    if (!dec) fail(`${id} is not in decisions_pending.`);
     for (const b of opts.blocks) if (!findTicket(board, b)) fail(`--blocks ${b} is not on the board.`);
-    const was = dec.blocks ?? [];
-    dec.blocks = opts.blocks;
+    const was = card.blocks ?? [];
+    card.blocks = opts.blocks;
     saveBoard();
-    commit(`${dec.id} now blocks ${dec.blocks.join(', ')} (was ${was.join(', ') || 'nothing'}).`);
+    commit(`${card.id} now blocks ${card.blocks.join(', ')} (was ${was.join(', ') || 'nothing'}).`);
+  } else if (opts.apply) {
+    if (!team.exists) fail(`--apply needs ${TEAM_FILE}: without it, the user's answer is recorded with --resolve.`);
+    const t = cardTally(card);
+    if (t.state !== 'passed') fail(`${card.id} has not passed: ${summary(card, t)}.${t.invalid.length ? ` Not counted: ${t.invalid.join('; ')}.` : ''} Only the developers vote, on the web board (protocol 11.3).`);
+    const out = applyCard(card, t, actor);
+    saveBoard();
+    commit(`${card.id} passed ${HOW[t.how]}: ${t.choice}. ${out.join(' ')}${card.blocks?.length ? ` The outcome is in the notes of ${card.blocks.join(', ')}.` : ''}`);
   } else {
+    if (team.exists) fail(`this board votes (${TEAM_FILE}): the developers decide ${card.id} on the web board, then the coordinator runs: ticket.mjs decision ${card.id} --apply. Nobody writes the answer for them.`);
     need('resolve');
-    const dec = board.decisions_pending.find((d) => d.id === id.toUpperCase());
-    if (!dec) fail(`${id} is not in decisions_pending.`);
-    board.decisions_pending = board.decisions_pending.filter((d) => d !== dec);
-    const text = [`**Question** (${dec.id}, raised ${dec.raised_at} by ${dec.raised_by ?? 'unknown'})`, dec.question, '', "**The user's answer**", opts.resolve.trim(), ...(dec.adr ? ['', `**ADR:** ${dec.adr}`] : [])].join('\n');
-    for (const b of dec.blocks ?? []) {
+    board.decisions_pending = board.decisions_pending.filter((d) => d !== card);
+    const text = [`**Question** (${card.id}, raised ${card.raised_at} by ${card.raised_by ?? 'unknown'})`, card.question, '', "**The user's answer**", opts.resolve.trim(), ...(card.adr ? ['', `**ADR:** ${card.adr}`] : [])].join('\n');
+    for (const b of card.blocks ?? []) {
       const rec = findTicket(board, b);
       if (!rec || rec.archived) continue;
       appendEntry(b, formatHeader('DECISION', `${actor.name} (${opts.model})`, 'RESOLVED'), text);
       stamp(rec, actor);
     }
     saveBoard();
-    commit(`${dec.id} resolved; the answer is in the notes of ${(dec.blocks ?? []).join(', ')}.`);
+    commit(`${card.id} resolved; the answer is in the notes of ${(card.blocks ?? []).join(', ')}.`);
   }
   process.exit(0);
 }
@@ -643,20 +888,8 @@ if (cmd === 'design') {
       board.design_sources.push({ path: p, sha256, recorded_at: nowIso(), recorded_by: actor.name });
       out.push(`${p} recorded (${sha256.slice(0, 12)}).`);
     } else if (have.sha256 !== sha256) {
-      // Source change alarm (protocol 10.5): every open ticket that implements one of its elements is stale.
-      const at = nowIso();
-      const mine = new Set(ledger.elements.filter((e) => e.source === p).map((e) => e.id));
-      const stale = [];
-      for (const g of Object.keys(GROUPS)) {
-        for (const rec of board[g] ?? []) {
-          if (rec.archived || CLOSED.includes(rec.status) || !refsOf(rec).some((r) => mine.has(r))) continue;
-          rec.design = { ...rec.design, stale: { source: p, at } };
-          stamp(rec, actor);
-          stale.push(rec.id);
-        }
-      }
-      Object.assign(have, { sha256, recorded_at: at, recorded_by: actor.name });
-      out.push(`${p} changed and was re-recorded (${sha256.slice(0, 12)}). ${stale.length ? `Regroom, then clear with groom <ID> --design-reviewed "<text>": ${stale.join(', ')}.` : 'No open ticket references it.'}`);
+      // Source change alarm (protocol 10.5). With a team the developers accept the change first (protocol 11.2).
+      out.push(team.exists ? designCard(p, sha256, actor) : rerecord(have, sha256, actor));
     } else out.push(`${p} is unchanged.`);
   }
   if (!wasOn && designOn()) {
@@ -1157,6 +1390,52 @@ switch (cmd) {
     break;
   }
 
+  // A story's proof (protocol 11.5): --submit starts the run; without it, the run and its approvals.
+  case 'proof': {
+    if (typed.type !== 'story') fail(`proof is for a story; ${id} is a ${typed.type}.`);
+    if (!team.exists) fail(`story proof needs ${TEAM_FILE}: the developers who approve it (protocol 11.1).`);
+    if (opts.submit) {
+      coordinator('Submitting story proof');
+      if (!t.proof_cmd) fail(`${id} has no proof_cmd. Groom it with --proof-cmd "<the command that runs its UAT scenarios>" (protocol 11.5).`);
+      const open = kidsOf(id).filter((x) => !CLOSED.includes(x.status));
+      if (open.length) fail(`${id} has tickets that are not closed: ${open.map((x) => `${x.id} (${x.status})`).join(', ')}. Proof runs once every ticket of the story is DONE.`);
+      if (t.status === 'DONE') fail(`${id} is already DONE.`);
+      const was = loadProof(root, id);
+      if (['running', 'requested'].includes(was?.status)) fail(`PROOF-${id} run ${was.run} is still ${was.status}. Check it with: ticket.mjs proof ${id}`);
+      const r = spawnSync(process.execPath, [path.join(here, 'proof.mjs'), 'start', id], { cwd: root, encoding: 'utf8' });
+      if (r.status !== 0) fail((r.stderr || r.stdout).trim());
+      console.log(r.stdout.trim());
+      process.exit(0);
+    }
+    const manifest = loadProof(root, id);
+    const pt = proofTally(manifest, readVotes(root, proofCard(id), team), team, settings(root, team));
+    // A request for changes becomes a task under the story, once (the coordinator records it).
+    const recorded = new Set((manifest?.change_tickets ?? []).map((c) => `${c.voter}@${c.at}`));
+    const fresh = pt.state === 'changes' ? pt.changes.filter((c) => !recorded.has(`${c.voter}@${c.at}`)) : [];
+    if (!fresh.length || !opts.agent) {
+      console.log(proofSummary(id, pt, manifest));
+      if (fresh.length) console.log(`The coordinator records the requested changes as tasks with: ticket.mjs proof ${id} --agent <name> --model <model-id>`);
+      process.exit(0);
+    }
+    const actor = coordinator('Recording requested changes');
+    const made = [];
+    for (const c of fresh) {
+      const first = String(c.comment || 'changes requested').split(/\r?\n/)[0].slice(0, 80);
+      const media = (manifest.scenarios ?? []).flatMap((s) => (s.media ?? []).filter((m) => m.kind === 'screenshot').map((m) => `${manifest.media_dir}/${m.file}`)).slice(0, 5);
+      const { rec } = newTicket('task', {
+        title: `Proof changes: ${first}`,
+        parent: id,
+        description: [`${c.voter} requested changes to ${id} proof run ${manifest.run} (${c.at}):`, c.comment || '(no comment)', ...(manifest.link ? [`Run: ${manifest.link}`] : []), ...(media.length ? [`Screenshots: ${media.join(', ')}`] : [])].join('\n'),
+      }, actor);
+      made.push(rec.id);
+      (manifest.change_tickets ??= []).push({ voter: c.voter, at: c.at, ticket: rec.id });
+    }
+    put(proofFile(root, id), JSON.stringify(manifest, null, 2) + '\n');
+    saveBoard();
+    commit(`${proofSummary(id, pt, manifest)} Created ${made.join(', ')} in BACKLOG under ${id}; groom ${made.length === 1 ? 'it' : 'them'}, and submit the proof again once ${made.length === 1 ? 'it is' : 'they are'} DONE.`);
+    break;
+  }
+
   // Closes an epic or a story with children, once every child is closed (protocol 4.1, 8.2).
   case 'close': {
     const actor = coordinator('Closing a story or epic');
@@ -1169,6 +1448,13 @@ switch (cmd) {
     if (t.design?.pending || t.design?.stale) fail(`${id} ${t.design.pending ? 'has no design link' : `was groomed against an older ${t.design.stale.source}`}. Fix it before it closes: ticket.mjs groom ${id} ${t.design.pending ? '--design-ref <D-ID> | --design-na "<reason>"' : '--design-reviewed "<text>"'} (protocol 10).`);
     knowledgeLine(body(), `closing ${id}`);
     epicStateGate(t, typed);
+    // A story with proof closes once the developers approved its latest proof run (protocol 11.5).
+    if (typed.type === 'story' && (t.proof_cmd || board.proof?.required)) {
+      if (!t.proof_cmd) fail(`${id} needs proof before it closes (board.json proof.required). Groom it with --proof-cmd "<the command that runs its UAT scenarios>".`);
+      if (!team.exists) fail(`${id} has a proof_cmd, and proof needs the developers' approval: ${TEAM_FILE} lists them.`);
+      const pt = proofTally(loadProof(root, id), readVotes(root, proofCard(id), team), team, settings(root, team));
+      if (pt.state !== 'approved') fail(`${id} closes once the developers approved its proof (protocol 11.5). Now: ${proofSummary(id, pt)}`);
+    }
     appendEntry(id, formatHeader('REVIEW', `${opts.agent} (${opts.model})`, 'DONE'), body());
     t.status = 'DONE';
     t.done_at = nowIso();
@@ -1243,7 +1529,7 @@ switch (cmd) {
       fail(`${id} is ${t.status}. Groom a BACKLOG, TODO, PAUSED, or BLOCKED ticket; an IN_PROGRESS ticket belongs to its worker, and REVIEW, DONE, and ABANDONED are history.`);
     }
     if (isCont && CLOSED.includes(t.status)) fail(`${id} is ${t.status}; it is history.`);
-    const GROOM_FIELDS = ['points', 'order', 'context', 'acceptance', 'verify_cmd', 'requires', 'handovers', 'design', 'adrs'];
+    const GROOM_FIELDS = ['points', 'order', 'context', 'acceptance', 'verify_cmd', 'proof_cmd', 'requires', 'handovers', 'design', 'adrs'];
     const fields = opts.json ? readJson(opts.json) : {};
     for (const k of Object.keys(fields)) if (!GROOM_FIELDS.includes(k)) fail(`groom sets ${GROOM_FIELDS.join(', ')}; change "${k}" with edit.`);
     if (opts.points !== undefined) fields.points = opts.points;
@@ -1252,6 +1538,7 @@ switch (cmd) {
     for (const [flag, key] of Object.entries(ctx)) if (opts[flag]) (fields.context ??= {})[key] = opts[flag];
     if (opts.acceptance) fields.acceptance = opts.acceptance;
     if (opts['verify-cmd'] !== undefined) fields.verify_cmd = opts['verify-cmd'];
+    if (opts['proof-cmd'] !== undefined) fields.proof_cmd = opts['proof-cmd'];
     if (opts.requires) fields.requires = opts.requires;
     if (opts.handover) fields.handovers = opts.handover;
     if (opts['design-ref'] && opts['design-na'] !== undefined) fail('use --design-ref or --design-na, not both.');
@@ -1277,6 +1564,11 @@ switch (cmd) {
     }
     if (fields.acceptance !== undefined) t.acceptance = strings('acceptance', fields.acceptance);
     if (fields.verify_cmd !== undefined) t.verify_cmd = String(fields.verify_cmd);
+    if (fields.proof_cmd !== undefined) {
+      // The command that runs a story's UAT scenarios and records them (protocol 11.5).
+      if (typed.type !== 'story') fail(`proof_cmd is for a story: its UAT scenarios, run once its tickets are done. ${id} is a ${typed.type}.`);
+      t.proof_cmd = fields.proof_cmd === null || fields.proof_cmd === 'none' || fields.proof_cmd === '' ? null : String(fields.proof_cmd);
+    }
     if (fields.requires !== undefined) {
       t.requires = strings('requires', fields.requires);
       for (const r of t.requires) if (r === id || !findTicket(board, r)) fail(`requires: ${r} ${r === id ? 'is this ticket' : 'is not on the board'}.`);

@@ -57,7 +57,7 @@ The validator rejects a row with no ticket and no accepted ADR. So this step is 
 | Handover to review | The worker's entry needs a **Design check** section: the source it opened and how the result matches. |
 | Review, close | The coordinator's entry needs a **Design** line: what it compared and the result. When the last ticket of a row is done, the row becomes `built`. |
 | A design file changes | `render-board.mjs --check`, the `pre-commit` check, and CI fail and list the open tickets that reference the file. The coordinator reads the change, runs `ticket.mjs design <path>` to record the new hash, regrooms each listed ticket, and clears it with `ticket.mjs groom <ID> --design-reviewed "<what changed for this ticket>"`. |
-| Something cannot be built as drawn | The worker hands over as `BLOCKED`. The coordinator writes an ADR with status Proposed and runs `ticket.mjs decision new --question "Accept ADR 0018?" --blocks <ID> --adr 0018`. The row stays `planned` until the user accepts the ADR. |
+| Something cannot be built as drawn | The worker hands over as `BLOCKED`. The coordinator writes an ADR with status Proposed and runs `ticket.mjs decision new --kind adr --adr 0018` (without `team.json`: `decision new --question "Accept ADR 0018?" --blocks <ID> --adr 0018`). The row stays `planned` until the ADR is accepted: by the developers' vote and `decision --apply`, or by the user. |
 
 ## ADRs
 
@@ -71,7 +71,7 @@ Only the user accepts an ADR. `board.json` says where they are and how their sta
 - For another format, set `status_pattern` to a regular expression with one capture group, and `accepted` to the words that count.
 - An ADR ID is the start of its file name: `0016`, `ADR-0016`, and `16` all name `0016-lambda-relays.md`.
 - A ticket names the ADRs it depends on with `ticket.mjs groom <ID> --adr 0016`. This works without the design anchor too.
-- You accept an ADR by editing its status and committing with `KANBAN_ALLOW_ADR_ACCEPT=1 git commit ...`. The `pre-commit` check rejects the same change from an agent.
+- With `docs/kanban/team.json`, the developers accept an ADR by voting on its `adr` card; `decision <DEC-ID> --apply` sets the status, and the merge check fails an acceptance without a passed card ([voting-and-proof.md](voting-and-proof.md)). Without it, you accept an ADR by editing its status and committing with `KANBAN_ALLOW_ADR_ACCEPT=1 git commit ...`; the `pre-commit` check rejects the same change from an agent.
 
 ## Notes that do not go stale
 

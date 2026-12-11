@@ -20,19 +20,20 @@ The hook matches the text of a shell command. A command that only mentions `tick
 
 `pre-commit` runs `scripts/kanban/precommit-check.mjs` on every commit of a repository that has a board. It reads only staged content. It:
 - validates the staged board and checks that the staged `BOARD.md` is up to date. With the design anchor on, a design source whose staged content differs from its recorded hash fails the commit, and so does a ledger row with no ticket and no accepted ADR;
-- rejects agent changes to `tier_override` or `tiers.json`;
+- warns when a staged change sets an ADR to accepted, changes a `tier_override` or `tiers.json`, or records a new design hash without a decision card the developers passed. It never blocks the commit for that: the merge check in CI does ([voting-and-proof.md](voting-and-proof.md) section 5). On a board without `docs/kanban/team.json` it rejects these changes instead, unless the user commits with the switches below;
 - rejects a staged `board.json`, `board-archive.json`, `design.json`, or note that `ticket.mjs` did not write (it compares a hash that `ticket.mjs` records in the git-ignored `docs/kanban/.script-writes.json`);
-- rejects a staged change that sets an ADR to an accepted status.
 
 It is the one local check that every tool gets, because every tool commits through git. The user's switches, for a commit the user makes:
 
 | You did this yourself | Commit with |
 |---|---|
-| Changed a `tier_override` or `tiers.json` | `KANBAN_ALLOW_TIER_EDIT=1 git commit ...` |
+| Changed a `tier_override` or `tiers.json` (board without `team.json`) | `KANBAN_ALLOW_TIER_EDIT=1 git commit ...` |
 | Edited a board file by hand on purpose, such as a resolved merge conflict | `KANBAN_ALLOW_MANUAL_EDIT=1 git commit ...` |
-| Accepted an ADR | `KANBAN_ALLOW_ADR_ACCEPT=1 git commit ...` |
+| Accepted an ADR (board without `team.json`) | `KANBAN_ALLOW_ADR_ACCEPT=1 git commit ...` |
 
-Agents never set them.
+Agents never set them. With `team.json` the developers decide ADRs and tiers by vote instead (protocol section 11).
+
+The Claude Code `PreToolUse` hook also keeps agents out of the developers' decisions: it denies writes to `docs/kanban/votes/`, `docs/kanban/proof/`, and `docs/kanban/team.json`, `ssh-keygen -Y sign`, and calls to the web board's vote endpoints.
 
 `post-checkout`, `post-merge`, and `post-rewrite` run `codegraph sync -q` in the background, so the index stays current even when no agent session is open. They exit at once if CodeGraph or the index is missing.
 

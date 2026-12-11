@@ -2,6 +2,46 @@
 
 Upgrade steps for each version: [docs/upgrade.md](docs/upgrade.md).
 
+## 0.11.0
+
+Decision votes and story proof. The git hooks no longer block a commit on the user's decisions. The developers decide by vote on decision cards on the web board, and each story can carry screenshots and Playwright recordings of its UAT scenarios that the developers approve. For an agent each of these is one tool call. Setup and details: [docs/voting-and-proof.md](docs/voting-and-proof.md); rules: protocol section 11.
+
+### Breaking changes
+
+- **With `docs/kanban/team.json` (created by `upgrade`), decisions are voted, not resolved.** `decision <DEC-ID> --resolve` is refused; the developers vote on the web board and the coordinator runs `decision <DEC-ID> --apply`. A board without `team.json` keeps the 0.10 behavior.
+- **The `pre-commit` check no longer blocks a commit that accepts an ADR or changes a tier** when `team.json` exists. It warns. The merge check in CI (`precommit-check.mjs --ci <base>`) fails the pull request instead, unless a passed card covers the change. `KANBAN_ALLOW_TIER_EDIT` and `KANBAN_ALLOW_ADR_ACCEPT` apply only to boards without `team.json`. `KANBAN_ALLOW_MANUAL_EDIT` is unchanged.
+- **A changed design source opens a card.** With `team.json`, `ticket.mjs design <path>` raises a `design` card instead of recording the new hash; `decision --apply` records it once the developers passed it. While the card is open, the session brief reports the change instead of failing.
+- **`decision new` is open to workers** (it was coordinator-only), so a worker can ask the developers directly.
+
+### Added: decision cards and votes
+
+- `docs/kanban/team.json`: the developers, the product owner, the vote deadline, and whether votes are signed. `init` and `upgrade` create it from git config (with your SSH signing key when git signs with SSH); then the team owns it.
+- Card kinds: `question` (options, each with the asker's analysis), `adr`, `design`, and `tier` (a ticket's override, or the content of `tiers.json`). `decision --apply` is now the only way the board accepts an ADR, takes a changed design source, or writes a `tier_override`.
+- The rule: one developer's vote passes; two or more need consensus; after the deadline, majority of the votes cast; a tie goes to the product owner. Closed cards are kept in `board.json` `decisions_closed` with the outcome and how it passed.
+- Signed votes: the web board writes `docs/kanban/votes/<CARD>/<developer>.json` and signs it with the developer's SSH key (`ssh-keygen -Y sign`). A vote counts only when the signature verifies against `team.json`. A hardware key or a confirming `ssh-agent` keeps agents from voting.
+- The web board (`npm run board:web`) has a Decisions panel: each card's question, options and analysis, what it blocks, votes, comments, deadline, vote and abstain buttons, and the product owner's tie-break. Voting needs the token in the address the server prints. Start it with `--as=<id>`, `--key=<file>`, or `--read-only`.
+- The merge check: `node scripts/kanban/precommit-check.mjs --ci <base>`, in `.github/workflows/kanban-board.yml` on every pull request (Jenkins: [docs/voting-and-proof.md](docs/voting-and-proof.md)).
+
+### Added: story proof
+
+- `groom <STORY> --proof-cmd "<command>"`: the command that runs the story's UAT scenarios into `$KANBAN_PROOF_DIR`. With Playwright's JSON reporter, each test is a scenario with its screenshots, video, and trace.
+- `proof <STORY> --submit` runs it in the background, or starts a CI job (`board.json` `proof.runner` and `proof.ci_cmd`). The result is `docs/kanban/proof/<STORY>.json`; the media stay in `.kanban/proof/` or the CI artifacts. `scripts/kanban/proof.mjs` is the runner.
+- The developers approve the run on the web board, or request changes with a comment. `proof <STORY>` (coordinator) turns each request into a task under the story. Auto-approve all: a developer's setting that approves every run whose scenarios all passed; never a failed run, never a decision card.
+- `close` refuses a story with a `proof_cmd` (every story with `proof.required`) until its latest run is approved.
+
+### Added: MCP tools
+
+- `kanban_ask` (worker and coordinator): a question card with options and an analysis of each.
+- `kanban_decision_status` (worker and coordinator): a card's options, votes, and outcome.
+- `kanban_submit_proof` and `kanban_proof_status` (coordinator).
+- `kanban_decision` gains `apply`, and `new` for `adr`, `design`, and `tier` cards.
+
+### Changed
+
+- The delegation hook denies agents writes to `docs/kanban/votes/`, `docs/kanban/proof/`, and `team.json`, `ssh-keygen -Y sign`, and calls to the web board's vote endpoints. Workers may run `decision new`, `decision <DEC-ID>`, and `proof <STORY>` without flags.
+- The session brief lists each open card with its tally, the cards that passed and wait to be applied, and story proof that waits on approval or on the coordinator.
+- `doctor` checks `team.json`, whether votes are signed, and `ssh-keygen`.
+
 ## 0.10.1
 
 Fixes found while upgrading a long-running project from 0.9.0 to 0.10.0.

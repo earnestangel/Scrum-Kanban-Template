@@ -82,6 +82,8 @@ const BOARD_PATHS = [
   ['handovers[\\\\/](?!_TEMPLATE\\.md)', `${HANDOVER_DIR}/`, 'note --type GROOMING or FLAG, handover, review, close; state for the STATE block; fix a grooming entry with note --type GROOMING --edit <n> | --delete <n> --reason <text>, or mark it with --supersedes'],
   ['\\.script-writes\\.json', SCRIPT_WRITES_FILE, 'ticket.mjs records it'],
 ];
+// Votes, proof results, and the roster are the developers' own (protocol 11.4): no agent writes them or signs for them.
+const NOT_YOURS = 'Only the developers vote, on the web board (npm run board:web), and only they edit docs/kanban/team.json (protocol 11.4). Ask them with kanban_ask (or ticket.mjs decision new) and wait for their vote.';
 const handEdit = (rel) =>
   `Nobody edits ${rel} by hand (protocol 6.1). Use node scripts/kanban/ticket.mjs: ${BOARD_PATHS.find(([, r]) => r === rel)[2]}. ` +
   'It stamps every change with the time, agent, role, model, and tier. Run it without arguments for the usage.';
@@ -129,7 +131,7 @@ if (tool === 'Agent' || tool === 'Task') {
 // The coordinator server ("kanban") is for the main session on the large tier; the worker servers live in
 // the ticket-worker-<tier> agents. The servers enforce the board rules; this checks who calls them.
 if (/^mcp__kanban(?:-worker[\w-]*)?__/.test(tool)) {
-  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify)$/;
+  const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify|kanban_decision_status)$/;
   if (tool.startsWith('mcp__kanban__')) {
     if (isSub && !READ_ONLY.test(tool)) deny(`${tool} is coordinator work; a subagent never runs it (protocol 1.1, 6.5). Workers use their kanban-worker tools.`);
     if (!isSub && !READ_ONLY.test(tool) && !isCoordinator) deny(notCoordinator());
@@ -156,9 +158,12 @@ if (tool === 'Bash' || tool === 'PowerShell') {
   const VIA_SCRIPTS = /^\s*node\s+["']?(\.\/)?scripts[\\/]kanban[\\/](ticket|render-board|migrate)\.mjs\b/i;
   for (const seg of cmd.split(/&&|\|\|?|;|\n/)) {
     if (VIA_SCRIPTS.test(seg)) continue;
+    if (writesInto('votes[\\\\/]').test(seg) || writesInto('team\\.json').test(seg) || writesInto('proof[\\\\/]').test(seg)) deny(NOT_YOURS);
     if (writesInto('tiers\\.json').test(seg)) deny(`Only the user edits ${TIERS_FILE} (protocol 1.2). Tell the user which model you propose for which tier, and why.`);
     for (const [p, rel] of BOARD_PATHS) if (writesInto(p).test(seg)) deny(handEdit(rel));
   }
+  // Signing a vote, or posting one to the web board, is the developer's act.
+  if (/\bssh-keygen\b[^\n]*-Y\s+sign\b/i.test(cmd) || /\b(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|fetch)\b[^\n]*\/api\/(vote|tiebreak|proof|settings)\b/i.test(cmd)) deny(NOT_YOURS);
   // Model IDs differ by prefix between tools and gateways ("bedrock/global.openai.gpt-6-luna" vs "gpt-6-luna").
   const same = (a, b) => {
     const [x, y] = [a.toLowerCase(), b.toLowerCase()];
@@ -171,8 +176,10 @@ if (tool === 'Bash' || tool === 'PowerShell') {
     if (given && actorModel && !same(given, actorModel)) {
       deny(`ticket.mjs --model must be the model you run on. The transcript shows ${actorModel}, not ${given}. Run it again with --model "${actorModel}".`);
     }
+    // Anyone raises a decision card or reads one; reading a story's proof is open too.
+    const reads = (sub === 'decision' && (id.toLowerCase() === 'new' || !/--(apply|blocks|resolve)\b/.test(args))) || (sub === 'proof' && !/--(submit|agent)\b/.test(args));
     const coordinatorOnly =
-      ['create', 'groom', 'edit', 'status', 'review', 'recover', 'state', 'close', 'archive', 'decision', 'design', 'element'].includes(sub) ||
+      (!reads && ['create', 'groom', 'edit', 'status', 'review', 'recover', 'state', 'close', 'archive', 'decision', 'design', 'element', 'proof'].includes(sub)) ||
       (sub === 'note' && (/--type[=\s]+["']?grooming/i.test(args) || /--supersedes\b/.test(args)));
     if (coordinatorOnly && (isSub || !isCoordinator)) deny(isSub ? `${sub} is coordinator work; a subagent never runs it (protocol 1.1, 6.5).` : notCoordinator());
     // Standing exception: the coordinator may run a 1 point chore itself (protocol 6.3.1).
@@ -197,6 +204,8 @@ const is = (re) => new RegExp(re, caseFold).test(rel);
 if (is(`^${TIERS_FILE.replace(/\./g, '\\.')}$`)) {
   deny(`Only the user edits ${TIERS_FILE} (protocol 1.2). Tell the user which model you propose for which tier, and why.`);
 }
+
+if (is('^docs/kanban/(votes|proof)/') || is('^docs/kanban/team\\.json$')) deny(NOT_YOURS);
 
 const boardFile = BOARD_PATHS.find(([, r]) => is(`^${r.replace(/\./g, '\\.')}${r.endsWith('/') ? '(?!_TEMPLATE\\.md$)' : '$'}`));
 if (boardFile) deny(handEdit(boardFile[1]));

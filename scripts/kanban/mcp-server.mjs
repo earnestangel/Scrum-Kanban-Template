@@ -250,21 +250,71 @@ const TOOLS = {
   },
   kanban_decision: {
     roles: ['coordinator'],
-    description: "Records what waits on the user. new: a question that blocks tickets. resolve: the user's answer, in their words. reblock: change which tickets it blocks.",
+    description: "A decision card that waits on the developers. apply: make the change of a card the developers passed (the only way an ADR is accepted, a changed design source is taken, or a tier is overridden). new: raise an adr, design, or tier card (questions: kanban_ask). reblock: change which tickets it blocks. resolve: only on a board without docs/kanban/team.json, the user's answer in their words.",
     properties: {
-      action: S('string', 'new, resolve, or reblock.', { enum: ['new', 'resolve', 'reblock'] }),
-      id: str('DEC-ID, for resolve and reblock.'),
-      question: str('For new.'),
+      action: S('string', 'apply, new, reblock, or resolve.', { enum: ['apply', 'new', 'reblock', 'resolve'] }),
+      id: str('DEC-ID, for apply, reblock and resolve.'),
+      kind: S('string', 'For new: adr, design, or tier.', { enum: ['adr', 'design', 'tier'] }),
+      adr: str('For new adr: the ADR ID.'),
+      path: str('For new design: the changed design source file.'),
+      ticket: str('For new tier: the ticket.'),
+      tier: S('string', 'For new tier: the tier to run it on, or none to remove the override.', { enum: ['small', 'medium', 'large', 'none'] }),
+      tiers: S('boolean', 'For new tier: approve the current docs/kanban/tiers.json instead of one ticket.'),
       blocks: strs('Tickets it blocks, for new and reblock.'),
-      adr: str('ADR it concerns, for new.'),
       answer: str("The user's answer, for resolve."),
     },
     required: ['action'],
     argv: (a) => {
-      if (a.action === 'new') return { args: ['decision', 'new', '--question', need(a, 'question'), ...need(a, 'blocks').flatMap((b) => ['--blocks', b]), ...opt(a, ['adr']), ...actor()] };
+      if (a.action === 'apply') return { args: ['decision', need(a, 'id'), '--apply', ...actor()] };
+      if (a.action === 'new') {
+        const kind = need(a, 'kind');
+        const what = kind === 'adr' ? ['--adr', need(a, 'adr')] : kind === 'design' ? ['--path', need(a, 'path')] : a.tiers ? ['--tiers'] : ['--ticket', need(a, 'ticket'), '--tier', need(a, 'tier')];
+        return { args: ['decision', 'new', '--kind', kind, ...what, ...(a.blocks ?? []).flatMap((b) => ['--blocks', b]), ...actor()] };
+      }
       if (a.action === 'resolve') return { args: ['decision', need(a, 'id'), '--resolve', need(a, 'answer'), ...actor()] };
       return { args: ['decision', need(a, 'id'), ...need(a, 'blocks').flatMap((b) => ['--blocks', b]), ...actor()] };
     },
+  },
+  kanban_ask: {
+    roles: ['worker', 'coordinator'],
+    description: 'Asks the developers a question they decide by vote: a decision card on their web board. Give the options and, for each, a short analysis (cost, risk, what it changes). The tickets it blocks cannot be claimed until it passes. Use it for every gap in the design or the ticket; never choose for them.',
+    properties: {
+      question: str('The question, self-contained: the developers read it on the board without your context.'),
+      options: S('array', 'The options, two or more. Leave out for an open question answered in the comments.', { items: { type: 'object', properties: { label: { type: 'string' }, analysis: { type: 'string' } }, required: ['label'] } }),
+      blocks: strs('Tickets that wait on the answer.'),
+      voters: strs('Developer IDs from docs/kanban/team.json, when only some of them decide. Default: every developer.'),
+    },
+    required: ['question', 'blocks'],
+    argv: (a) => ({
+      args: [
+        'decision', 'new', '--question', a.question,
+        ...(a.options ?? []).flatMap((o) => ['--option', o.analysis ? `${o.label} :: ${o.analysis}` : String(o.label)]),
+        ...need(a, 'blocks').flatMap((b) => ['--blocks', b]),
+        ...(a.voters ?? []).flatMap((v) => ['--voter', v]),
+        '--agent', agent, ...(model ? ['--model', model] : []),
+      ],
+    }),
+  },
+  kanban_decision_status: {
+    roles: ['worker', 'coordinator'],
+    description: 'A decision card: its options, who voted, and whether it passed (and how: one developer, consensus, majority after the deadline, or the product owner).',
+    properties: { id: str('DEC-ID.') },
+    required: ['id'],
+    argv: (a) => ({ args: ['decision', a.id] }),
+  },
+  kanban_submit_proof: {
+    roles: ['coordinator'],
+    description: "Runs a story's proof once every ticket of it is DONE: its proof_cmd (Playwright UAT scenarios with screenshots and video), locally or in CI. The developers approve the result on the web board; the story closes after that. Returns at once.",
+    properties: { story: ID },
+    required: ['story'],
+    argv: (a) => ({ args: ['proof', a.story, '--submit', ...actor()] }),
+  },
+  kanban_proof_status: {
+    roles: ['coordinator'],
+    description: "A story's proof: running, failed, waiting on approval, approved, or changes requested. A request for changes becomes a task under the story (created by this call); groom it, and submit the proof again once it is DONE.",
+    properties: { story: ID },
+    required: ['story'],
+    argv: (a) => ({ args: ['proof', a.story, ...actor()] }),
   },
 };
 
@@ -339,8 +389,8 @@ const toolList = () =>
     .map(([name, t]) => ({ name, description: t.description, inputSchema: { type: 'object', properties: t.properties, ...(t.required ? { required: t.required } : {}), additionalProperties: false } }));
 const instructions =
   role === 'worker'
-    ? `Scrum Kanban worker tools${tier ? ` for tier ${tier}` : ''}. One ticket: kanban_context, kanban_claim, work, kanban_verify, kanban_handover. Never edit docs/kanban/ board files or notes by hand. Stop and report any refusal.`
-    : 'Scrum Kanban coordinator tools. Start with kanban_brief and tell the user what waits on them. Groom with kanban_groom, review with kanban_review_pack then kanban_review. Never edit docs/kanban/ board files or notes by hand.';
+    ? `Scrum Kanban worker tools${tier ? ` for tier ${tier}` : ''}. One ticket: kanban_context, kanban_claim, work, kanban_verify, kanban_handover. A gap in the ticket or the design is a question for the developers: kanban_ask, then hand over BLOCKED. Never edit docs/kanban/ board files or notes by hand. Stop and report any refusal.`
+    : 'Scrum Kanban coordinator tools. Start with kanban_brief and tell the user what waits on them. Groom with kanban_groom, review with kanban_review_pack then kanban_review. The developers decide by vote: ask with kanban_ask, apply a passed card with kanban_decision apply; a story closes after its proof (kanban_submit_proof) is approved. Never edit docs/kanban/ board files or notes by hand.';
 
 function handle(msg) {
   const { id, method, params } = msg;

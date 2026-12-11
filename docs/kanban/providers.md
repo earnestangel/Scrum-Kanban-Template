@@ -47,7 +47,7 @@ board, the same tickets, and the same protections.
 - A model may appear under several tiers. For example, a strong model may be listed for both `large` and `medium`.
 - Without the file, the defaults above apply (Claude only).
 - An invalid file fails `render-board.mjs`, and the hooks fall back to the defaults. A broken edit never widens a tier.
-- Agents never edit this file. In Claude Code a hook denies the edit, and the git `pre-commit` hook rejects a staged change unless you commit with `KANBAN_ALLOW_TIER_EDIT=1`.
+- Agents never edit this file. In Claude Code a hook denies the edit. With `docs/kanban/team.json`, a change needs a tier card the developers passed (`decision new --kind tier --tiers`), or the merge check fails (protocol 11.6). Without it, the git `pre-commit` hook rejects a staged change unless you commit with `KANBAN_ALLOW_TIER_EDIT=1`.
 
 Examples:
 
@@ -93,7 +93,8 @@ handover note by hand (protocol 6.1). Run `node scripts/kanban/ticket.mjs` witho
 | Supersede a stale entry (6.2) | `... note EPIC-001 --type GROOMING --supersedes 1 --body new-scope.md` (`--supersedes STORY-002#3` for another note) | coordinator |
 | Close a story or epic (4.1) | `node scripts/kanban/ticket.mjs close STORY-001 --agent claude-large --model claude-opus-5-5 --body close.md` | coordinator |
 | Archive its children (6.6) | `node scripts/kanban/ticket.mjs archive STORY-001 --agent claude-large --model claude-opus-5-5` | coordinator |
-| Ask the user (5.4) | `... decision new --question "SQS or SNS?" --blocks TASK-004`, then `... decision DEC-001 --resolve "SQS"` | coordinator |
+| Ask the developers (11) | `... decision new --question "SQS or SNS?" --option "SQS :: managed" --option "SNS :: fan-out" --blocks TASK-004`; they vote on the web board; then `... decision DEC-001 --apply` (without `team.json`: `--resolve "SQS"`) | asking: anyone; apply: coordinator |
+| Prove a story (11.5) | `... groom STORY-002 --proof-cmd "npx playwright test e2e/story-002"`, then `... proof STORY-002 --submit` | coordinator |
 | Declare or re-record a design source (10.1, 10.5) | `node scripts/kanban/ticket.mjs design docs/design/flow.svg --agent claude-large --model claude-opus-5-5` | coordinator |
 | Add a design element (10.2) | `... element new --title "Apply relay" --source docs/design/flow.svg --ticket TASK-004` | coordinator |
 | Index a finding (6.7) | `node scripts/kanban/ticket.mjs finding docs/findings/2026-11-01-apply-paths.md --summary "Applies run over SSO" --agent codex-medium` | anyone |
@@ -111,7 +112,7 @@ handover note by hand (protocol 6.1). Run `node scripts/kanban/ticket.mjs` witho
 - `edit` changes any field that is not state (`title`, `description`, `parent`, `blocks`, `context.files`, ...). `--set` values are JSON when they parse, else text. It refuses `status`, `model`, `tier_override`, the claim fields, and the stamps. `--reason` is required; the `AMEND` entry records old and new values.
 - `status` makes the coordinator moves no other command makes: `BACKLOG` and `TODO` (for example unblocking a `BLOCKED` ticket) and `ABANDONED` (needs `--reason`). For `IN_PROGRESS`, `REVIEW`, `PAUSED`, `BLOCKED`, and `DONE`, it names the command to use. The status and points of an epic or of a story with children are derived; `close` sets their `DONE` once every child is closed.
 - `claim` checks: status `TODO` or `PAUSED`, every `requires` ticket `DONE`, the WIP slot free, and `--model` listed for the ticket's tier (or, for a 1 point chore, for `large`: the coordinator may run it itself, protocol 6.3.1). It also refuses a ticket whose ADR is not accepted, that a `decisions_pending` entry blocks, whose design source changed or whose design link is missing, whose story or epic has no `STATE` block, or that is not the lowest `order` that can start (`--out-of-order "<the user's reason>"` records an exception). It records `worker_model`, sets `started_at` on the first claim, and appends to `claims`.
-- `create`, `groom`, `edit`, `status`, `note --type GROOMING`, `note --supersedes`, `state`, `review`, `close`, `archive`, `recover`, `decision`, `design`, and `element` require a `--model` listed for `large`.
+- `create`, `groom`, `edit`, `status`, `note --type GROOMING`, `note --supersedes`, `state`, `review`, `close`, `archive`, `recover`, `decision --apply\|--blocks\|--resolve`, `proof`, `design`, and `element` require a `--model` listed for `large`. `decision new` (asking) and `decision <DEC-ID>` (reading) are open to every agent.
 - Every write stamps the ticket with `updated_at` and `last_actor` (`created_at` on `create`), from the machine clock in ISO 8601 UTC. No command takes a time.
 - Every command runs `render-board.mjs` afterwards. If the board does not validate, the command restores every file it changed and fails. On success it records a hash of each board file it wrote in `docs/kanban/.script-writes.json`, which the git `pre-commit` check compares with the staged files.
 - `--model` must be the model you really run on. Claude Code checks it against the transcript. Other tools rely on the agent's honesty, with the review as a backstop (section 12).
@@ -235,7 +236,7 @@ handover notes, so any model can resume. Only the tier decides whether it may.
 3. **If the new model is not listed for that tier**, choose one:
    - **Add it to `tiers.json`.** This counts for every ticket of that tier.
    - **Approve it for this ticket only.** Start the session with `KANBAN_INLINE=<ID>`. `ticket.mjs claim` accepts the mismatch and the Claude Code hooks allow it. The worker must record your approval in its `PROGRESS` entry, and `render-board.mjs` warns while the ticket is in progress.
-   - **Change the ticket's tier.** Add `tier_override` to `board.json` yourself, run `node scripts/kanban/render-board.mjs`, and commit with `KANBAN_ALLOW_TIER_EDIT=1 KANBAN_ALLOW_MANUAL_EDIT=1`. It is the one board field `ticket.mjs` never writes.
+   - **Change the ticket's tier.** With `team.json`: a tier card (`decision new --kind tier --ticket <ID> --tier <tier>`) that the developers pass, then `decision <DEC-ID> --apply` writes `tier_override`. Without it: add `tier_override` to `board.json` yourself, run `node scripts/kanban/render-board.mjs`, and commit with `KANBAN_ALLOW_TIER_EDIT=1 KANBAN_ALLOW_MANUAL_EDIT=1`.
 4. **To resume inline in a Claude Code session** on a model that is not `large`, set `KANBAN_INLINE=<ID>`. That session may then claim, edit project files for that ticket, and hand over. It still may not groom, review, close tickets, or touch `tier_override` or `tiers.json`. Review needs a `large` session.
 
 ## 11. User switches
@@ -245,9 +246,9 @@ These environment variables are for the user. Agents never set them, and the pro
 | Variable | Effect |
 |---|---|
 | `KANBAN_INLINE=TASK-001[,BUG-002]` | The listed tickets may be executed by the current session on any model, including the coordinator session. Tier mismatches are allowed and shown. Grooming, review, `tier_override`, and `tiers.json` stay protected. |
-| `KANBAN_ALLOW_TIER_EDIT=1` | The git `pre-commit` hook accepts staged changes to `tier_override` or `tiers.json`. Set it only for a commit you made yourself. |
+| `KANBAN_ALLOW_TIER_EDIT=1` | Boards without `team.json`: the git `pre-commit` hook accepts staged changes to `tier_override` or `tiers.json`. Set it only for a commit you made yourself. With `team.json`, the developers vote instead. |
 | `KANBAN_ALLOW_MANUAL_EDIT=1` | The git `pre-commit` hook accepts a staged `board.json`, `board-archive.json`, `design.json`, or note that `ticket.mjs` did not write, for example after you resolved a merge conflict in it by hand. Set it only for a commit you made yourself. |
-| `KANBAN_ALLOW_ADR_ACCEPT=1` | The git `pre-commit` hook accepts a staged change that sets an ADR to an accepted status. Accepting an ADR is your decision (protocol 10.4). Set it only for a commit you made yourself. |
+| `KANBAN_ALLOW_ADR_ACCEPT=1` | Boards without `team.json`: the git `pre-commit` hook accepts a staged change that sets an ADR to an accepted status. Accepting an ADR is your decision (protocol 10.4). Set it only for a commit you made yourself. |
 | `KANBAN_DELEGATE=off` | Disables the Claude Code `worker-delegation.mjs` hook and the `ticket.mjs` tier checks. Last resort. |
 | `CODEGRAPH_FIRST=strict` or `off` | CodeGraph-first hook mode (Claude Code). `strict` denies every code search until CodeGraph is used; `off` disables the hook. |
 
@@ -268,7 +269,7 @@ These environment variables are for the user. Agents never set them, and the pro
 | Epic and story status and points derived | — | derives on every write | validates | validates | — |
 | Design link, ledger, source hashes (once sources are declared) | Edit/Write of `design.json` denied | `groom`, `element`, `design`; `claim` refuses a stale or missing link | validates the staged design files | validates | — |
 | Design check and Design line | — | `handover --status REVIEW`, `review`, `close` refuse a body without them | — | — | review |
-| Only the user accepts an ADR | — | `claim` refuses a ticket whose ADR is not accepted | rejects a staged acceptance (`KANBAN_ALLOW_ADR_ACCEPT=1` for the user) | — | protocol |
+| Only the developers accept an ADR (by vote; the user without `team.json`) | the hook denies writes to votes and signing | `claim` refuses a ticket whose ADR is not accepted; only `decision --apply` accepts one | warns (rejects without `team.json`, `KANBAN_ALLOW_ADR_ACCEPT=1` for the user) | the merge check fails without a passed card | protocol |
 | `STATE` block before work; epic `STATE` refreshed per story | — | `claim`, `review`, `close` refuse | validates its sections | validates | — |
 | Knowledge index complete; Knowledge line on a story close | — | `finding`; `review` and `close` refuse | validates | validates | protocol (facts not in provider memory) |
 | Lane order | — | `claim` refuses, or records `--out-of-order` | warns | warns | — |

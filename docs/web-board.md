@@ -8,7 +8,11 @@ A Jira-style view of `board.json`: one column per status, cards with type, epic,
 node scripts/kanban/board-server.mjs --open   # http://127.0.0.1:4477
 ```
 
-The server has no dependencies, listens on `127.0.0.1` only, and is read-only: it never writes `board.json`. The page reloads by itself when `board.json` or a handover note changes. Options: `--port=<n>` (or `PORT`), `--root=<dir>` to view another project's board.
+The server has no dependencies, listens on `127.0.0.1` only, and never writes `board.json`. The one thing it writes is your own vote (below). The page reloads by itself when `board.json`, a handover note, a vote, or a proof run changes. Options: `--port=<n>` (or `PORT`), `--root=<dir>` to view another project's board, `--as=<id>` to vote as that developer of `team.json`, `--key=<file>` to sign with that SSH key (default: `git config user.signingkey`), `--read-only` for no voting.
+
+## Decisions and story proof
+
+With `docs/kanban/team.json`, the **Decisions** button in the header opens the decision cards and the story proof runs, with a count of what waits on you. Vote on a card, approve a proof run or request changes, and turn **Auto-approve all proof** on or off. Voting needs the token in the address the server prints (`#token=...`); open the board from there. Details: [voting-and-proof.md](voting-and-proof.md).
 
 ## Who worked on a card
 

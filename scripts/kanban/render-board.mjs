@@ -18,7 +18,8 @@ import {
   ARCHIVE_FILE, CLOSED, DESIGN_FILE, FIB, GROUPS, ISO_UTC, KNOWLEDGE_FILE, ROLES, SIZE_LIMIT_KB, STATUSES, derivedState, entryRe, groomingProblems,
   loadArchive, parseNote, readNote, stateProblems, tickets, velocity,
 } from './board-lib.mjs';
-import { ADR_STATES, DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, isBuilt, loadLedger, sourceDrift, ticketsByElement } from './design-lib.mjs';
+import { ADR_STATES, DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, fileHash, isBuilt, loadLedger, sourceDrift, ticketsByElement } from './design-lib.mjs';
+import { KINDS, TEAM_FILE, loadProof, loadTeam, proofCard, proofSummary, proofTally, readVotes, settings, summary as cardSummary, tally } from './vote-lib.mjs';
 import { TIERS as MODELS, TIERS_FILE, coordinatorMayRun, loadTierModels, modelFitsTier, requiredTier, tierProblem } from './tier-policy.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -38,6 +39,8 @@ const errors = [];
 const warnings = [];
 // Which models count as each tier. User-owned; see docs/kanban/providers.md.
 const tierModels = loadTierModels(root);
+// The developers who vote on decision cards and approve story proof (protocol 11).
+const team = loadTeam(root);
 if (tierModels.problem) errors.push(`${TIERS_FILE}: ${tierModels.problem}`);
 
 const all = tickets(board);
@@ -98,6 +101,7 @@ for (const t of all) {
   for (const k of ['created_at', 'updated_at', 'started_at', 'done_at']) if (t[k] != null && !iso(t[k])) errors.push(`${at}: ${k} "${t[k]}" is not ISO 8601 UTC (for example 2026-10-23T15:52:42Z)`);
   if (t.rework_count != null && !(Number.isInteger(t.rework_count) && t.rework_count >= 0)) errors.push(`${at}: rework_count must be a whole number`);
   if (t.rework_reasons != null && !(Array.isArray(t.rework_reasons) && t.rework_reasons.every((r) => typeof r === 'string'))) errors.push(`${at}: rework_reasons must be a list of reasons`);
+  if (t.proof_cmd != null && (typeof t.proof_cmd !== 'string' || t.type !== 'story')) errors.push(`${at}: proof_cmd is a command, on a story only (protocol 11.5)`);
   if (isStub(t)) continue;
 
   if (container(t)) {
@@ -235,11 +239,24 @@ for (const d of Array.isArray(pending) ? pending : []) {
   if (seenDec.has(d.id)) errors.push(`${at}: ID appears more than once`);
   seenDec.add(d.id);
   if (typeof d.question !== 'string' || !d.question.trim()) errors.push(`${at}: needs a "question"`);
-  if (!Array.isArray(d.blocks) || !d.blocks.length) errors.push(`${at}: needs "blocks", the tickets that wait on it`);
+  if (d.kind !== undefined && !KINDS.includes(d.kind)) errors.push(`${at}: "kind" is one of ${KINDS.join(', ')}`);
+  if (d.kind !== undefined && !team.exists) errors.push(`${at}: a card with a "kind" needs ${TEAM_FILE}, the developers who vote`);
+  if (d.options !== undefined && !(Array.isArray(d.options) && d.options.every((o) => o && typeof o.id === 'string' && typeof o.label === 'string'))) errors.push(`${at}: "options" is a list of { id, label, analysis }`);
+  if (d.deadline != null && !iso(d.deadline)) errors.push(`${at}: deadline is not ISO 8601 UTC`);
+  if (!Array.isArray(d.blocks) || (!d.blocks.length && (d.kind ?? 'question') === 'question')) errors.push(`${at}: needs "blocks", the tickets that wait on it`);
   for (const b of Array.isArray(d.blocks) ? d.blocks : []) if (!byId.has(b)) errors.push(`${at}: blocks unknown ticket ${b}`);
   if (d.raised_at != null && !iso(d.raised_at)) errors.push(`${at}: raised_at is not ISO 8601 UTC`);
 }
 const decisions = Array.isArray(pending) ? pending.filter((d) => d && typeof d === 'object') : [];
+if (board.decisions_closed !== undefined && !Array.isArray(board.decisions_closed)) errors.push('board.json: "decisions_closed" must be a list');
+for (const d of Array.isArray(board.decisions_closed) ? board.decisions_closed : []) {
+  if (!/^DEC-\d+$/.test(d?.id ?? '') || !d.outcome?.choice) errors.push(`decisions_closed ${d?.id ?? '(no id)'}: needs an "id" and an "outcome"; only ticket.mjs decision --apply writes it`);
+  else if (seenDec.has(d.id)) errors.push(`decisions_closed ${d.id}: also in decisions_pending`);
+}
+if (board.proof !== undefined && (typeof board.proof !== 'object' || Array.isArray(board.proof) || !['local', 'ci', undefined].includes(board.proof?.runner))) errors.push('board.json: "proof" is { required, runner: local|ci, ci_cmd, dir }');
+if (team.problem) errors.push(`${TEAM_FILE}: ${team.problem}`);
+// The developers' votes, without signature checks: the brief only reports; decision --apply and the merge check verify.
+const tallies = new Map(team.exists ? decisions.map((d) => [d.id, tally(d, readVotes(root, d.id, team, { verify: false }), team)]) : []);
 const toClose = all.filter((t) => container(t) && t.status === 'REVIEW');
 
 // ---------- design anchor (protocol 10) ----------
@@ -261,7 +278,14 @@ for (const d of drift) {
   }
   const hit = ledger.elements.filter((e) => e?.source === d.path).flatMap((e) => byElement.get(e.id) ?? []).filter(open);
   const ids = [...new Set(hit.map((t) => t.id))];
-  const msg = `design source ${d.path} changed since its hash was recorded. Open tickets that reference it need regrooming: ${ids.join(', ') || 'none'}. Then run: node scripts/kanban/ticket.mjs design ${d.path} --agent <name> --model <model-id>`;
+  // The developers vote on a changed design source (protocol 11.2): while its card is open, it is not an error here.
+  // The merge check (precommit-check.mjs --ci) still fails until the card passed and was applied.
+  const card = team.exists && decisions.find((c) => c.kind === 'design' && c.change?.path === d.path && c.change?.sha256 === fileHash(path.join(root, d.path)));
+  if (card) {
+    driftLines.push(`design source ${d.path} changed; ${card.id} ${cardSummary(card, tallies.get(card.id))}`);
+    continue;
+  }
+  const msg = `design source ${d.path} changed since its hash was recorded. Open tickets that reference it need regrooming: ${ids.join(', ') || 'none'}. Then run: node scripts/kanban/ticket.mjs design ${d.path} --agent <name> --model <model-id>${team.exists ? ' (it opens a card for the developers to vote on)' : ''}`;
   driftLines.push(msg);
   (fromTicket ? warnings : errors).push(msg);
 }
@@ -434,9 +458,23 @@ const current = fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
 const summary = `${all.length} tickets, ${active.length} in progress${active.map((t) => ` (${t.id} by ${t.assignee ?? '(none)'} since ${t.claimed_at ?? '?'})`).join('')}, ${blocked.length} blocked`;
 // Session brief (protocol 5.3): the same for every provider, because every session starts with --check.
 // After a ticket.mjs write the list would hide the result line, so it shows the count; --check shows the list.
+const passed = decisions.filter((d) => tallies.get(d.id)?.state === 'passed').map((d) => d.id);
+// Stories whose proof waits on the developers or on the coordinator (protocol 11.5).
+const proofLines = [];
+if (team.exists) {
+  const auto = settings(root, team, { verify: false });
+  for (const t of all.filter((x) => x.type === 'story' && x.proof_cmd && !CLOSED.includes(x.status))) {
+    const m = loadProof(root, t.id);
+    if (!m) continue;
+    const pt = proofTally(m, readVotes(root, proofCard(t.id), team, { verify: false }), team, auto);
+    proofLines.push(`Story proof: ${proofSummary(t.id, pt, m)}`);
+  }
+}
 const brief = [
   ...(decisions.length && fromTicket ? [`Waiting on the user: ${decisions.length} decision${decisions.length === 1 ? '' : 's'} (${decisions.map((d) => d.id).join(', ')}). The list: node scripts/kanban/render-board.mjs --check`] : []),
-  ...(decisions.length && !fromTicket ? [`Waiting on the user (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}: ${d.question} (blocks ${(d.blocks ?? []).join(', ')})`)] : []),
+  ...(decisions.length && !fromTicket ? [`Waiting on the ${team.exists ? "developers' vote" : 'user'} (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}: ${d.question} (${team.exists ? `${cardSummary(d, tallies.get(d.id))}; ` : ''}blocks ${(d.blocks ?? []).join(', ') || 'nothing'})`)] : []),
+  ...(passed.length ? [`Passed, to apply (ticket.mjs decision <DEC-ID> --apply): ${passed.join(', ')}`] : []),
+  ...(fromTicket ? [] : proofLines),
   ...(waitingAdrs.size ? ['ADRs not accepted; the tickets that depend on them cannot be claimed (only the user accepts an ADR):', ...[...waitingAdrs].map(([id, ids]) => `  ${adrOf(id).file} (${adrOf(id).status ?? 'no status'}): ${[...new Set(ids)].join(', ')}`)] : []),
   ...(toClose.length ? [`Ready to close, after asking the user (protocol 8.2): ${toClose.map((t) => t.id).join(', ')}`] : []),
   ...(fromTicket ? [] : driftLines),

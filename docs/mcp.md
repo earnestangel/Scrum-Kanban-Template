@@ -61,7 +61,11 @@ Servers start as `node scripts/kanban/mcp-server.mjs`, a path relative to the re
 | `kanban_review` | coordinator | one line; `REWORK` needs a `reason` |
 | `kanban_groom` | coordinator | one line, or the Definition of Groomed items still missing |
 | `kanban_protocol` | both | one section of `protocol.md` (also the resource `kanban://protocol/<section>`) |
-| others | coordinator | `kanban_create`, `kanban_edit`, `kanban_status`, `kanban_note`, `kanban_state`, `kanban_close`, `kanban_archive`, `kanban_decision`, `kanban_stats`, `kanban_show`, `kanban_flag`, `kanban_finding` |
+| `kanban_ask` | both | a question card for the developers' vote, with options and an analysis of each ([voting-and-proof.md](voting-and-proof.md)) |
+| `kanban_decision_status` | both | a card's options, votes, and whether it passed |
+| `kanban_decision` | coordinator | `apply` a passed card; `new` for an `adr`, `design`, or `tier` card |
+| `kanban_submit_proof`, `kanban_proof_status` | coordinator | run a story's proof; where its approval stands (requested changes become tasks) |
+| others | coordinator | `kanban_create`, `kanban_edit`, `kanban_status`, `kanban_note`, `kanban_state`, `kanban_close`, `kanban_archive`, `kanban_stats`, `kanban_show`, `kanban_flag`, `kanban_finding` |
 
 `.claude/settings.json` lets the board tools run without a prompt. `kanban_verify` is left out because it runs a command from the board; allow it yourself if you want.
 

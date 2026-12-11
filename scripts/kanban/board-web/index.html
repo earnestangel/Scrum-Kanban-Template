@@ -201,16 +201,45 @@ details.gone > summary .st { text-decoration: none; display: inline-block; }
   .filters input[type="search"], .filters select { flex: 1 1 140px; max-width: none; width: auto; min-width: 0; }
   .grid > dt { margin-top: 6px; }
 }
+/* Decision cards and story proof (protocol 11) */
+.votes { margin: 8px 20px; display: grid; gap: 10px; }
+.v-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.v-head h2 { font-size: 15px; margin: 0; color: var(--text); }
+.v-msg { padding: 6px 10px; border-radius: 6px; background: var(--info-bg); color: var(--info); font-size: 13px; }
+.v-msg.bad { background: var(--danger-bg); color: var(--danger); }
+.vcard { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; box-shadow: var(--shadow); }
+.vcard h3 { margin: 0 0 4px; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.vcard .meta { font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
+.vcard .q { white-space: pre-wrap; overflow-wrap: anywhere; }
+.opts { display: grid; gap: 6px; margin: 8px 0; }
+.opt { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.opt.mine { border-color: var(--accent); background: var(--info-bg); }
+.opt .an { display: block; font-size: 12px; color: var(--muted); }
+.opt .who { margin-left: auto; font-size: 12px; color: var(--muted); text-align: right; }
+.vrow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.vrow textarea { flex: 1 1 260px; min-height: 34px; font: inherit; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.danger { color: var(--danger); }
+.badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 11px; text-align: center; }
+.s-passed, .s-approved { color: var(--ok); font-weight: 600; }
+.s-open, .s-waiting, .s-running { color: var(--info); font-weight: 600; }
+.s-tiebreak, .s-changes, .s-failed, .s-error { color: var(--danger); font-weight: 600; }
+.scen { margin: 8px 0; padding-top: 8px; border-top: 1px solid var(--border); }
+.media { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; align-items: flex-start; }
+.media img { max-width: 240px; max-height: 150px; border: 1px solid var(--border); border-radius: 4px; cursor: zoom-in; }
+.media video { max-width: 360px; max-height: 220px; border-radius: 4px; background: #000; }
+.voters { font-size: 12px; color: var(--muted); }
 </style>
 </head>
 <body>
 <header class="top">
   <div class="brand">
     <span class="logo" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="1" y="2" width="4" height="12" rx="1"/><rect x="6" y="2" width="4" height="8" rx="1"/><rect x="11" y="2" width="4" height="10" rx="1"/></svg></span>
-    <div><span id="project">Kanban Board</span><small>Scrum Kanban · read-only view of board.json</small></div>
+    <div><span id="project">Kanban Board</span><small>Scrum Kanban · board.json, decision cards, story proof</small></div>
   </div>
   <div class="stats" id="stats"></div>
   <span class="spacer"></span>
+  <button class="btn hidden" id="votes-btn" title="Decision cards and story proof">Decisions</button>
   <span class="live" id="live" title="Live reload"><i></i><span>connecting</span></span>
   <button class="btn" id="theme" title="Theme: auto" aria-label="Toggle theme">◐</button>
 </header>
@@ -231,6 +260,7 @@ details.gone > summary .st { text-decoration: none; display: inline-block; }
   <button class="btn" id="clear" title="Clear filters">Clear</button>
 </div>
 <div class="banner hidden" id="banner" role="alert"></div>
+<section class="votes hidden" id="votes" aria-label="Decision cards and story proof"></section>
 <div class="epics" id="epics"></div>
 <main class="board" id="board"></main>
 <div id="drawer-root"></div>
@@ -242,7 +272,7 @@ const LABEL = { BACKLOG: 'Backlog', TODO: 'To Do', IN_PROGRESS: 'In Progress', P
 const COLOR = { BACKLOG: 'var(--muted)', TODO: 'var(--muted)', IN_PROGRESS: 'var(--info)', PAUSED: 'var(--warn)', BLOCKED: 'var(--danger)', REVIEW: 'var(--purple)', DONE: 'var(--ok)', ABANDONED: 'var(--border)' };
 // Same group-to-type mapping as scripts/kanban/render-board.mjs.
 const GROUPS = { epics: 'epic', stories: 'story', tasks: 'task', chores: 'chore', bugs: 'bug' };
-const KNOWN = ['id', 'title', 'description', 'status', 'type', 'points', 'parent', 'children', 'requires', 'blocks', 'model', 'assignee', 'claimed_at', 'worker_model', 'blocked_reason', 'context', 'acceptance', 'verify_cmd', 'handovers', 'created_at', 'updated_at', 'last_actor', 'claims', 'order', 'design', 'adrs', 'started_at', 'done_at', 'done_by', 'done_by_model', 'rework_count', 'rework_reasons', 'stamps_backfilled', 'archived', 'archived_at', 'estimate'];
+const KNOWN = ['id', 'title', 'description', 'status', 'type', 'points', 'parent', 'children', 'requires', 'blocks', 'model', 'assignee', 'claimed_at', 'worker_model', 'blocked_reason', 'context', 'acceptance', 'verify_cmd', 'handovers', 'created_at', 'updated_at', 'last_actor', 'claims', 'order', 'design', 'adrs', 'started_at', 'done_at', 'done_by', 'done_by_model', 'rework_count', 'rework_reasons', 'proof_cmd', 'stamps_backfilled', 'archived', 'archived_at', 'estimate'];
 // What the Context tab shows: the ticket's own note, what it inherits, or both.
 const CTX = { all: 'All context', own: 'This ticket', inherited: 'Inherited' };
 // Card order within a column. Tickets without the value sort last in both directions.
@@ -266,6 +296,20 @@ const FILTER_KEYS = ['q', 'epic', 'type', 'who', 'actor', 'role', 'model', 'tier
 const ACTOR_FILTERS = [['actor', 'name', 'Any last actor'], ['role', 'role', 'Any role'], ['model', 'model', 'Any model'], ['tier', 'tier', 'Any tier']];
 
 const $ = (s) => document.querySelector(s);
+// The voting token from the address the board server printed (#token=...). Kept for this tab only, and
+// taken out of the address so it is not shared with a link.
+let TOKEN = null;
+try { TOKEN = sessionStorage.getItem('kanban-token'); } catch {}
+// Also on a hash change: opening the printed address in a tab that already shows the board does not reload it.
+function takeToken() {
+  const m = location.hash.match(/(?:^#|&)token=([0-9a-f]{16,})/);
+  if (!m) return false;
+  TOKEN = m[1];
+  try { sessionStorage.setItem('kanban-token', TOKEN); } catch {}
+  history.replaceState(null, '', location.pathname + location.search + location.hash.replace(/(^#|&)token=[0-9a-f]+/, '$1').replace(/^#&?$/, '').replace(/^#&/, '#'));
+  return true;
+}
+takeToken();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const cls = (s) => String(s ?? '').replace(/[^\w-]/g, '');
 const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
@@ -437,7 +481,7 @@ function renderStats() {
     `<span class="stat"><b>${p.done}/${p.total}</b> pts done</span>`,
     `<span class="stat ${active.length > wip ? 'bad' : ''}" title="${esc(active.map((t) => `${t.id} by ${t.assignee ?? '(none)'}`).join(', ') || 'Nothing in progress')}">WIP <b>${active.length}/${wip}</b></span>`,
     blocked ? `<span class="stat bad"><b>${blocked}</b> blocked</span>` : '',
-    waiting.length ? `<span class="stat bad" title="${esc(waiting.map((d) => `${d.id}: ${d.question} (blocks ${(d.blocks ?? []).join(', ')})`).join('\n'))}"><b>${waiting.length}</b> waiting on the user</span>` : '',
+    waiting.length ? `<span class="stat bad" title="${esc(waiting.map((d) => `${d.id}: ${d.question} (blocks ${(d.blocks ?? []).join(', ')})`).join('\n'))}"><b>${waiting.length}</b> waiting on ${V.data?.team && !V.data.team.problem ? "the developers' vote" : 'the user'}</span>` : '',
     S.flags.length ? `<span class="stat" title="Open FLAG entries in HANDOVERS.md"><b>${S.flags.length}</b> open flag${S.flags.length === 1 ? '' : 's'}</span>` : '',
   ].join('');
 }
@@ -840,7 +884,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '/' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) { e.preventDefault(); $('#q').focus(); }
   else if ((e.key === 'Enter' || e.key === ' ') && document.activeElement?.matches('[role="button"][data-open],[role="button"][data-epic]')) { e.preventDefault(); document.activeElement.click(); }
 });
-window.addEventListener('hashchange', () => { readHash(); renderFilterOptions(); renderBoard(); renderDrawer(); });
+window.addEventListener('hashchange', () => { if (takeToken()) renderVotes(); readHash(); renderFilterOptions(); renderBoard(); renderDrawer(); });
 
 // Theme: auto -> light -> dark. Stored per browser; the page works without storage.
 const THEMES = ['auto', 'light', 'dark'];
@@ -859,17 +903,118 @@ $('#theme').addEventListener('click', () => {
   try { localStorage.setItem('kanban-theme', theme); } catch {}
 });
 
+// ---------- decision cards and story proof (protocol 11) ----------
+const V = { data: null, open: null, msg: '', bad: false };
+async function loadCards() {
+  try { V.data = await get('/api/cards', 'json'); } catch (e) { V.data = { error: e.message }; }
+  renderVotes();
+}
+const KIND = { question: 'Question', adr: 'Accept ADR', design: 'Changed design', tier: 'Tier change' };
+const localTime = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
+// What waits on me: open cards I have not voted on, a tie-break, proof runs I have not approved.
+function waitingOnMe(d) {
+  if (!d?.me) return 0;
+  const cards = d.decisions.filter((c) => (c.voters.includes(d.me) && c.tally.missing.includes(d.me)) || (c.tally.state === 'tiebreak' && d.team.product_owner === d.me)).length;
+  const proofs = d.proofs.filter((p) => p.tally.state === 'waiting' && p.tally.missing.includes(d.me)).length;
+  return cards + proofs;
+}
+function renderVotes() {
+  const d = V.data;
+  const btn = $('#votes-btn');
+  const box = $('#votes');
+  if (!d || d.error || !d.team) {
+    btn.classList.add('hidden');
+    box.classList.add('hidden');
+    if (d?.error) banner(`Decision cards: ${d.error}`);
+    return;
+  }
+  if (d.team.problem) { btn.classList.add('hidden'); box.classList.add('hidden'); banner(`docs/kanban/team.json: ${d.team.problem}`); return; }
+  renderStats();
+  const mine = waitingOnMe(d);
+  if (V.open === null) V.open = mine > 0;
+  btn.classList.remove('hidden');
+  btn.innerHTML = `Decisions ${d.decisions.length}${d.proofs.length ? ` · Proof ${d.proofs.length}` : ''}${mine ? ` <span class="badge" title="Waiting on you">${mine}</span>` : ''}`;
+  box.classList.toggle('hidden', !V.open);
+  if (!V.open) return;
+  const who = d.me ? `You vote as <b>${esc(d.me)}</b>${d.team.product_owner === d.me ? ' (product owner)' : ''}.` : 'No developer in team.json matches your git user: voting is off.';
+  const canVote = d.can_vote && TOKEN;
+  const why = !d.me ? '' : !d.can_vote ? ' Voting is off: the server has no signing key, or runs read-only.' : !TOKEN ? ' To vote, open the board from the address the board server printed.' : '';
+  box.innerHTML = [
+    `<div class="v-head"><h2>Decisions and story proof</h2><span>${who}${why} Votes are ${d.team.signing === 'ssh' ? 'signed with your SSH key' : 'not signed (team.json "signing": "none")'}; commit docs/kanban/votes/ with your next change.</span>
+      <span class="spacer"></span>${d.me ? `<label class="chk" title="Approve every story proof run whose scenarios all passed. Never applies to decision votes."><input type="checkbox" id="auto-approve" ${d.auto[d.me] ? 'checked' : ''} ${canVote ? '' : 'disabled'}> Auto-approve all proof</label>` : ''}</div>`,
+    V.msg ? `<div class="v-msg ${V.bad ? 'bad' : ''}" role="status">${esc(V.msg)}</div>` : '',
+    d.decisions.length ? d.decisions.map((c) => cardHtml(c, d, canVote)).join('') : '<div class="muted">No open decision card.</div>',
+    d.proofs.map((p) => proofHtml(p, d, canVote)).join(''),
+    d.closed.length ? `<details class="vcard"><summary>Recently closed cards (${d.closed.length})</summary>${d.closed.map((c) => `<div class="meta"><b>${esc(c.id)}</b> ${esc(c.question)}: <b>${esc(c.outcome?.choice)}</b> (${esc(c.outcome?.how)}, ${esc(localTime(c.outcome?.closed_at))})</div>`).join('')}</details>` : '',
+  ].join('');
+}
+function cardHtml(c, d, canVote) {
+  const t = c.tally;
+  const by = (o) => Object.entries(t.cast).filter(([, x]) => x === o).map(([v]) => v);
+  const mineNow = t.cast[d.me];
+  const opts = c.options.map((o) => `<div class="opt ${mineNow === o.id ? 'mine' : ''}"><div><b>${esc(o.id)}</b> ${esc(o.label)}${o.analysis ? `<span class="an">${esc(o.analysis)}</span>` : ''}</div><span class="who">${by(o.id).map(esc).join(', ') || '&nbsp;'}</span></div>`).join('');
+  const voters = c.voters.map((v) => `${esc(v)} ${v in t.cast ? (t.cast[v] === 'abstain' ? '(abstained)' : '✓') : '…'}`).join(' · ');
+  const comments = t.comments.map((x) => `<div class="meta"><b>${esc(x.voter)}</b> (${esc(x.choice)}): ${esc(x.comment)}</div>`).join('');
+  const invalid = t.invalid.map((x) => `<div class="meta s-failed">Not counted: ${esc(x)}</div>`).join('');
+  const voteRow = canVote && c.voters.includes(d.me)
+    ? `<div class="vrow"><textarea id="vc-${esc(c.id)}" placeholder="Comment${c.options.some((o) => o.id === 'answer') ? ' (your answer)' : ' (optional)'}"></textarea>${c.options.map((o) => `<button class="btn ${mineNow === o.id ? 'primary' : ''}" data-vote="${esc(c.id)}" data-choice="${esc(o.id)}">${esc(o.id === 'answer' ? 'Answer' : o.id.length < 3 ? `Vote ${o.id}` : o.label)}</button>`).join('')}<button class="btn" data-vote="${esc(c.id)}" data-choice="abstain">Abstain</button></div>`
+    : '';
+  const tieRow = canVote && t.state === 'tiebreak' && d.team.product_owner === d.me
+    ? `<div class="vrow"><textarea id="tb-${esc(c.id)}" placeholder="Why (optional)"></textarea>${t.leading.map((o) => `<button class="btn primary" data-tiebreak="${esc(c.id)}" data-choice="${esc(o)}">Break the tie: ${esc(o)}</button>`).join('')}</div>`
+    : '';
+  return `<article class="vcard"><h3>${esc(c.id)} <span class="tag">${esc(KIND[c.kind ?? 'question'] ?? c.kind)}</span> <span class="s-${esc(t.state)}">${esc(c.summary)}</span></h3>
+    <div class="q">${esc(c.question)}</div>
+    <div class="meta">Raised by ${esc(c.raised_by ?? '?')} ${esc(localTime(c.raised_at))} · deadline ${esc(localTime(t.deadline))}${c.blocks?.length ? ` · blocks ${c.blocks.map((b) => `<a href="#" data-open="${esc(b)}">${esc(b)}</a>`).join(', ')}` : ''}</div>
+    <div class="opts">${opts}</div><div class="voters">Voters: ${voters}</div>${comments}${invalid}${voteRow}${tieRow}</article>`;
+}
+function proofHtml(p, d, canVote) {
+  const m = p.manifest;
+  const t = p.tally;
+  const src = (f) => `/api/proof-media/${encodeURIComponent(p.id)}/${encodeURIComponent(m.run)}/${f.split('/').map(encodeURIComponent).join('/')}`;
+  const media = (list) => list.map((x) => (x.kind === 'screenshot' ? `<a href="${src(x.file)}" target="_blank" rel="noopener"><img src="${src(x.file)}" alt="${esc(x.file)}" loading="lazy"></a>` : x.kind === 'video' ? `<video controls preload="metadata" src="${src(x.file)}"></video>` : `<a href="${src(x.file)}" download>${esc(x.kind)}: ${esc(x.file.split('/').pop())}</a>`)).join('');
+  const scen = (m.scenarios ?? []).map((s) => `<div class="scen"><span class="s-${s.status === 'passed' ? 'passed' : 'failed'}">${esc(s.status)}</span> ${esc(s.title)}${s.error ? `<div class="meta s-failed">${esc(s.error)}</div>` : ''}<div class="media">${media(s.media ?? [])}</div></div>`).join('');
+  const approvals = d.team.developers.map((x) => `${esc(x.id)}: ${esc(t.approvals?.[x.id] ?? '…')}`).join(' · ');
+  const mine = t.approvals?.[d.me];
+  const row = canVote && m.status === 'passed'
+    ? `<div class="vrow"><textarea id="pc-${esc(p.id)}" placeholder="What to change (needed for Request changes)"></textarea><button class="btn ${mine === 'approve' ? 'primary' : ''}" data-approve="${esc(p.id)}" data-choice="approve">Approve</button><button class="btn danger" data-approve="${esc(p.id)}" data-choice="changes">Request changes</button></div>`
+    : '';
+  return `<article class="vcard"><h3>${esc(m.card)} <a href="#" data-open="${esc(p.id)}">${esc(p.title ?? p.id)}</a> <span class="s-${esc(t.state)}">${esc(p.summary)}</span></h3>
+    <div class="meta">Run ${esc(m.run)} · ${esc(m.runner)} · started ${esc(localTime(m.started_at))}${m.finished_at ? ` · finished ${esc(localTime(m.finished_at))}` : ''}${m.link ? ` · <a href="${esc(m.link)}" target="_blank" rel="noopener">CI run</a>` : ''} · <a href="${src('output.log')}" target="_blank" rel="noopener">log</a></div>
+    <div class="voters">Approvals: ${approvals}</div>${(p.votes ?? []).filter((v) => v.comment).map((v) => `<div class="meta"><b>${esc(v.voter)}</b> (${esc(v.choice)}): ${esc(v.comment)}</div>`).join('')}${scen}${row}</article>`;
+}
+async function postVote(url, body) {
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Kanban-Token': TOKEN ?? '' }, body: JSON.stringify(body) });
+    const out = await r.json().catch(() => ({}));
+    V.bad = !r.ok;
+    V.msg = r.ok ? 'Recorded. Commit docs/kanban/votes/ with your next change.' : out.error ?? r.statusText;
+  } catch (e) { V.bad = true; V.msg = e.message; }
+  await loadCards();
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('#votes-btn,[data-vote],[data-tiebreak],[data-approve]');
+  if (!el) return;
+  if (el.id === 'votes-btn') { V.open = !V.open; renderVotes(); return; }
+  if (el.dataset.vote) postVote('/api/vote', { card: el.dataset.vote, choice: el.dataset.choice, comment: $(`#vc-${CSS.escape(el.dataset.vote)}`)?.value ?? '' });
+  else if (el.dataset.tiebreak) postVote('/api/tiebreak', { card: el.dataset.tiebreak, choice: el.dataset.choice, comment: $(`#tb-${CSS.escape(el.dataset.tiebreak)}`)?.value ?? '' });
+  else if (el.dataset.approve) postVote('/api/proof', { story: el.dataset.approve, choice: el.dataset.choice, comment: $(`#pc-${CSS.escape(el.dataset.approve)}`)?.value ?? '' });
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'auto-approve') postVote('/api/settings', { auto_approve: e.target.checked });
+});
+
 // Live reload from board-server.mjs.
 function connect() {
   const live = $('#live');
   const es = new EventSource('/api/events');
   es.onopen = () => { live.classList.add('on'); live.lastElementChild.textContent = 'live'; };
   es.onerror = () => { live.classList.remove('on'); live.lastElementChild.textContent = 'offline'; };
-  es.addEventListener('change', load);
+  es.addEventListener('change', () => { load(); loadCards(); });
 }
 
 readHash();
 load();
+loadCards();
 connect();
 // Keep relative times ("claimed 3 hours ago") and stale-claim badges fresh.
 setInterval(() => { renderBoard(); if (S.open && S.tab === 'details') renderDrawer(); }, 60_000);
