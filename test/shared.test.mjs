@@ -88,7 +88,9 @@ test('two developers: one claim per ticket, no shared files, WIP per developer, 
 
   const team1 = bob(['team']);
   ok(team1);
-  assert.match(team1.stdout, /TASK-001 by claude-medium for alice.*CHORE-002 by claude-medium for you/);
+  // Oldest claim first; two claims in the same second can come in either order.
+  assert.match(team1.stdout, /In progress across the team \(2\): .*TASK-001 by claude-medium for alice/);
+  assert.match(team1.stdout, /In progress across the team \(2\): .*CHORE-002 by claude-medium for you/);
   assert.match(sb.run('scripts/kanban/render-board.mjs', ['--check', '--fetch'], { env: { KANBAN_DEVELOPER: 'alice' } }).stdout, /In progress across the team \(2\)/);
 
   // Renew: only the owner. Recover: only once the lease ended.
