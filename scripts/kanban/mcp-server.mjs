@@ -4,15 +4,18 @@
 // (Claude Code, Codex, Gemini CLI, opencode, Cursor, VS Code). Plain Node, no dependencies, stdio transport.
 //
 //   node scripts/kanban/mcp-server.mjs --role coordinator   coordinator tools: brief, create, groom, review, ...
-//   node scripts/kanban/mcp-server.mjs --role worker        worker tools: context, claim, verify, handover, ...
+//   node scripts/kanban/mcp-server.mjs --role worker        worker tools: context, claim, verify, checkpoint, handover, ...
+//   node scripts/kanban/mcp-server.mjs --role validator     validator tools: show, context, review_pack, verify, validation
+//   node scripts/kanban/mcp-server.mjs --role scout         scout tools (read only): show, context, protocol
 //
 // Configuration (environment of the server entry; scripts/kanban/mcp-setup.mjs writes it for each tool):
 //   KANBAN_MODEL  the model ID the agent using this entry runs on. Every write is stamped with it and checked
 //                 against docs/kanban/tiers.json, as ticket.mjs --model is. The entry fixes it, so the agent
 //                 never passes a model and cannot claim another tier.
 //   KANBAN_TIER   worker entries: the tier this entry serves (small, medium, large). claim refuses a ticket
-//                 of another tier.
-//   KANBAN_AGENT  the name stamped on the board (default: "<tier>-worker" or "coordinator").
+//                 of another tier. Validator entries: medium or large; a validator validates tickets up to its tier.
+//   KANBAN_AGENT  the name stamped on the board (default: "<tier>-worker", "<tier>-validator", "scout", or
+//                 "coordinator").
 //
 // Every tool runs scripts/kanban/ticket.mjs (or render-board.mjs) with --terse, so every rule of the board
 // holds exactly as on the command line: the server adds no rule and skips none. Calls are logged with their
@@ -42,18 +45,19 @@ const arg = (name) => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
 };
+const ROLES = ['worker', 'coordinator', 'validator', 'scout'];
 const role = arg('role') ?? process.env.KANBAN_ROLE ?? 'coordinator';
-if (!['worker', 'coordinator'].includes(role)) {
-  console.error(`mcp-server.mjs: --role must be worker or coordinator, not "${role}".`);
+if (!ROLES.includes(role)) {
+  console.error(`mcp-server.mjs: --role must be one of ${ROLES.join(', ')}, not "${role}".`);
   process.exit(1);
 }
 const tier = process.env.KANBAN_TIER ?? null;
-if (role === 'worker' && tier && !TIERS.includes(tier)) {
-  console.error(`mcp-server.mjs: KANBAN_TIER must be one of ${TIERS.join(', ')}, not "${tier}".`);
+if (['worker', 'validator'].includes(role) && tier && !(role === 'validator' ? ['medium', 'large'] : TIERS).includes(tier)) {
+  console.error(`mcp-server.mjs: KANBAN_TIER must be one of ${(role === 'validator' ? ['medium', 'large'] : TIERS).join(', ')} for the ${role} role, not "${tier}".`);
   process.exit(1);
 }
 const model = process.env.KANBAN_MODEL ?? null;
-const agent = process.env.KANBAN_AGENT || (role === 'worker' ? `${tier ?? 'any'}-worker` : 'coordinator');
+const agent = process.env.KANBAN_AGENT || { worker: `${tier ?? 'any'}-worker`, validator: `${tier ?? 'medium'}-validator`, scout: 'scout', coordinator: 'coordinator' }[role];
 
 // ---------- tools ----------
 const S = (type, description, extra = {}) => ({ type, description, ...extra });
@@ -71,14 +75,14 @@ const TOOLS = {
     argv: () => ({ script: 'render-board.mjs', args: ['--check', '--fetch'] }),
   },
   kanban_show: {
-    roles: ['worker', 'coordinator'],
+    roles: ['worker', 'coordinator', 'validator', 'scout'],
     description: 'One ticket as JSON with its tier, what blocks it, and its note entries.',
     properties: { id: ID },
     required: ['id'],
     argv: (a) => ({ args: ['show', a.id] }),
   },
   kanban_context: {
-    roles: ['worker', 'coordinator'],
+    roles: ['worker', 'coordinator', 'validator', 'scout'],
     description: 'The reading pack for a ticket within a token budget: the ticket, what blocks it, design, the findings for its files, epic and story STATE, its live notes, the summaries of the tickets it requires. Read it before claim.',
     properties: { id: ID, budget: S('integer', 'Token budget, default 6000.'), full: S('boolean', 'Everything, without the budget filter (larger).') },
     required: ['id'],
@@ -95,12 +99,53 @@ const TOOLS = {
     },
   },
   kanban_verify: {
-    roles: ['worker', 'coordinator'],
-    description: "Runs the ticket's verify_cmd. Returns PASS or FAIL with the failing lines; the full log stays on disk. A REVIEW handover needs a PASS since the claim.",
+    roles: ['worker', 'coordinator', 'validator'],
+    description: "Runs the ticket's verify_cmd. Returns PASS or FAIL with the failing lines; the full log stays on disk. A REVIEW handover needs a PASS since the claim; a validation, a run after the handover.",
     properties: { id: ID, timeout: S('integer', 'Seconds, default 1800.') },
     required: ['id'],
-    argv: (a) => ({ args: ['verify', a.id, ...(a.timeout ? ['--timeout', String(a.timeout)] : [])] }),
+    argv: (a) => {
+      if (role === 'validator') validatorGuard(a.id);
+      return { args: ['verify', a.id, ...(a.timeout ? ['--timeout', String(a.timeout)] : [])] };
+    },
     failIsResult: true,
+  },
+  kanban_checkpoint: {
+    roles: ['worker'],
+    description: 'Writes a CHECKPOINT entry on your IN_PROGRESS ticket: done, left, next, files. Write one when the context hook says the budget is near: Claude Code then compacts the conversation, and you go on from the checkpoint (kanban_context). The ticket stays IN_PROGRESS.',
+    properties: {
+      id: ID,
+      done: strs('What is done, with the files.'),
+      left: strs('What is still to do: the acceptance items not met yet.'),
+      next: str('The next step, precise enough to continue from after a compaction.'),
+      files: strs('Files changed so far.'),
+      notes: str('Anything else to keep: a failing test and why, a decision taken.'),
+    },
+    required: ['id', 'left', 'next'],
+    argv: (a) => {
+      const fields = Object.fromEntries(['done', 'left', 'next', 'files', 'notes'].filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));
+      return { args: ['checkpoint', a.id, '--worker', agent, '--json', '-'], input: JSON.stringify(fields) };
+    },
+  },
+  kanban_validation: {
+    roles: ['validator'],
+    description: "Records your validation of a REVIEW ticket as a VALIDATION entry. Run kanban_verify first (it must run after the handover). PASS needs every acceptance item met with evidence from the diff (file:line, a test, a command result) and design_check when the board has design sources; FAIL needs findings or an item not met. The coordinator reviews from this entry.",
+    properties: {
+      id: ID,
+      outcome: S('string', 'PASS or FAIL.', { enum: ['PASS', 'FAIL'] }),
+      summary: str('The verdict and why, in a few lines.'),
+      acceptance: S('array', 'One per acceptance item of the ticket, in its order.', { items: { type: 'object', properties: { met: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['met', 'evidence'] } }),
+      design_check: str('Each design element in design.refs compared with its source file.'),
+      scope: str('Files changed outside context.files, and whether the ticket needed them.'),
+      flags_checked: strs('How each open FLAG on the ticket was addressed.'),
+      findings: strs('What is wrong or missing, with file:line. The worker fixes these on REWORK.'),
+      notes: str('Anything else the coordinator needs.'),
+    },
+    required: ['id', 'outcome', 'summary', 'acceptance'],
+    argv: (a) => {
+      validatorGuard(a.id);
+      const fields = Object.fromEntries(['summary', 'acceptance', 'design_check', 'scope', 'flags_checked', 'findings', 'notes'].filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));
+      return { args: ['validation', a.id, '--outcome', a.outcome, '--agent', agent, '--model', needModel(), '--json', '-'], input: JSON.stringify(fields) };
+    },
   },
   kanban_handover: {
     roles: ['worker'],
@@ -139,7 +184,7 @@ const TOOLS = {
     argv: (a) => ({ args: ['finding', a.file, '--summary', a.summary, '--agent', agent, ...(a.paths ?? []).flatMap((p) => ['--paths', p])] }),
   },
   kanban_protocol: {
-    roles: ['worker', 'coordinator'],
+    roles: ['worker', 'coordinator', 'validator', 'scout'],
     description: 'One section of docs/kanban/protocol.md, for example "6.5" (Worker Procedure) or "3.1" (Definition of Groomed). Without a section: the list of sections.',
     properties: { section: str('Section number, for example 6.5.') },
     local: (a) => protocol(a.section),
@@ -221,15 +266,15 @@ const TOOLS = {
     argv: (a) => ({ args: ['state', a.id, '--text', a.text, ...actor()] }),
   },
   kanban_review_pack: {
-    roles: ['coordinator'],
-    description: "Everything to review a ticket in one answer: acceptance, the worker's handover, the last verify, files changed and those outside the ticket's files, open flags, design.",
+    roles: ['coordinator', 'validator'],
+    description: "Everything to review a ticket in one answer: acceptance, the worker's handover, the validation, the last verify, files changed and those outside the ticket's files, open flags, design.",
     properties: { id: ID, base: str('Also list files changed on the branch since this git ref.') },
     required: ['id'],
     argv: (a) => ({ args: ['review-pack', a.id, ...opt(a, ['base'])] }),
   },
   kanban_review: {
     roles: ['coordinator'],
-    description: 'Reviews a REVIEW ticket. DONE needs verify rerun and acceptance checked against the diff (and a **Design** line with design sources; a story a **Knowledge** line). REWORK needs a reason.',
+    description: 'Reviews a REVIEW ticket. DONE needs verify passed after the handover and acceptance checked against the diff: from 2 points a VALIDATION PASS by a ticket-validator does both (board.json review). With design sources a **Design** line; a story a **Knowledge** line. REWORK needs a reason.',
     properties: { id: ID, outcome: S('string', 'DONE or REWORK.', { enum: ['DONE', 'REWORK'] }), reason: S('string', 'For REWORK.', { enum: ['acceptance', 'design', 'tests', 'scope', 'quality', 'other'] }), text: TEXT },
     required: ['id', 'outcome', 'text'],
     argv: (a) => ({ args: ['review', a.id, '--outcome', a.outcome, ...opt(a, ['reason']), '--reviewer', agent, '--model', needModel(), '--text', a.text] }),
@@ -277,7 +322,7 @@ const TOOLS = {
   },
   kanban_cost: {
     roles: ['coordinator'],
-    description: "What the AI work on this board cost, from Claude Code's transcripts: coordinator sessions and workers, context per call, the calls above the context cap, cost per done ticket, the most expensive sessions and tickets.",
+    description: "What the AI work on this board cost, from Claude Code's transcripts: coordinator sessions and subagent runs (workers, validators, scouts), context per call, compactions, the calls above the context budget, what filled the coordinator's context, cost per done ticket, the most expensive sessions and tickets.",
     properties: { days: S('integer', 'Days back, default 14.') },
     argv: (a) => ({ args: ['cost', ...(a.days ? ['--days', String(a.days)] : [])] }),
   },
@@ -376,6 +421,20 @@ function tierGuard(id) {
   if (t && !t.archived && requiredTier(t) !== tier) throw new ToolError(`${id} is tier "${requiredTier(t)}"; this worker entry serves "${tier}". The coordinator dispatches the ${requiredTier(t)} worker for it.`);
 }
 
+// A validator entry serves tickets up to its tier: a large ticket goes to the large validator (protocol 6.3.2).
+function validatorGuard(id) {
+  if (!tier) return;
+  let t;
+  try {
+    const board = loadBoard(root);
+    const rec = findTicket(board, id);
+    t = rec && tickets(board).find((x) => x.id === rec.id);
+  } catch {
+    return;
+  }
+  if (t && !t.archived && TIERS.indexOf(requiredTier(t)) > TIERS.indexOf(tier)) throw new ToolError(`${id} is tier "${requiredTier(t)}"; this validator entry serves up to "${tier}". The coordinator dispatches the ${requiredTier(t)} validator for it.`);
+}
+
 // Protocol sections, so an agent reads one section instead of the whole file.
 function protocol(section) {
   const text = fs.readFileSync(path.join(root, 'docs/kanban/protocol.md'), 'utf8');
@@ -420,10 +479,12 @@ const toolList = () =>
   Object.entries(TOOLS)
     .filter(([, t]) => t.roles.includes(role))
     .map(([name, t]) => ({ name, description: t.description, inputSchema: { type: 'object', properties: t.properties, ...(t.required ? { required: t.required } : {}), additionalProperties: false } }));
-const instructions =
-  role === 'worker'
-    ? `Scrum Kanban worker tools${tier ? ` for tier ${tier}` : ''}. One ticket: kanban_context, kanban_claim, work, kanban_verify, kanban_handover. A gap in the ticket or the design is a question for the developers: kanban_ask, then hand over BLOCKED. Never edit docs/kanban/ board files or notes by hand. Stop and report any refusal.`
-    : 'Scrum Kanban coordinator tools. Start with kanban_brief and tell the user what waits on them. Groom with kanban_groom, review with kanban_review_pack then kanban_review. The developers decide by vote: ask with kanban_ask, apply a passed card with kanban_decision apply; a story closes after its proof (kanban_submit_proof) is approved. Never edit docs/kanban/ board files or notes by hand.';
+const instructions = {
+  worker: `Scrum Kanban worker tools${tier ? ` for tier ${tier}` : ''}. One ticket: kanban_context, kanban_claim, work, kanban_verify, kanban_handover. When the context hook says the budget is near, write kanban_checkpoint and go on; after the compaction, read kanban_context again. A gap in the ticket or the design is a question for the developers: kanban_ask, then hand over BLOCKED. Never edit docs/kanban/ board files or notes by hand. Stop and report any refusal.`,
+  validator: `Scrum Kanban validator tools${tier ? ` for tickets up to tier ${tier}` : ''}. One REVIEW ticket: kanban_review_pack, kanban_verify, then read the diff and check each acceptance item, the design, scope, and flags; record the result with kanban_validation. You change no file: findings go into the validation. Return one line: PASS or FAIL and why.`,
+  scout: 'Scrum Kanban scout tools (read only). Answer the question you were given about the code with file:line references, for grooming or a decision: files, symbols, CodeGraph queries, acceptance candidates, a verify command, risks. You change no file and no ticket.',
+  coordinator: 'Scrum Kanban coordinator tools. Start with kanban_brief and tell the user what waits on them. Groom with kanban_groom (a ticket-scout reads the code for you), have a ticket-validator check a REVIEW ticket, then kanban_review_pack and kanban_review. The developers decide by vote: ask with kanban_ask, apply a passed card with kanban_decision apply; a story closes after its proof (kanban_submit_proof) is approved. Never edit docs/kanban/ board files or notes by hand.',
+}[role];
 
 function handle(msg) {
   const { id, method, params } = msg;

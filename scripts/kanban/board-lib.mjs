@@ -19,7 +19,16 @@ export const CLOSED = ['DONE', 'ABANDONED'];
 export const SIZE_LIMIT_KB = 300;
 export const FIB = [1, 2, 3, 5, 8, 13, 21];
 export const STATUSES = ['BACKLOG', 'TODO', 'IN_PROGRESS', 'PAUSED', 'BLOCKED', 'REVIEW', 'DONE', 'ABANDONED'];
-export const ROLES = ['worker', 'coordinator'];
+export const ROLES = ['worker', 'coordinator', 'validator'];
+// board.json "review" (protocol 6.3.2): whether a ticket needs a validator's PASS before the coordinator marks
+// it DONE. validator: "required" (from validator_min_points points), "optional", or "off".
+export const REVIEW_DEFAULTS = { validator: 'required', validator_min_points: 2 };
+export function reviewConfig(board) {
+  const r = board?.review && typeof board.review === 'object' ? board.review : {};
+  const validator = ['required', 'optional', 'off'].includes(r.validator) ? r.validator : REVIEW_DEFAULTS.validator;
+  const min = Number(r.validator_min_points);
+  return { validator, validator_min_points: Number.isFinite(min) && min >= 0 ? min : REVIEW_DEFAULTS.validator_min_points };
+}
 
 export const loadBoard = (root) => JSON.parse(fs.readFileSync(path.join(root, BOARD_FILE), 'utf8'));
 

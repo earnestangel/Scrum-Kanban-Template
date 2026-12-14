@@ -26,10 +26,21 @@ To upgrade from a local clone of the template (for example a branch that is not 
 | `docs/kanban/BOARD.md` | Regenerated. |
 | `.scrum-kanban.json` | `version` and `owned` are updated. `mcp.models` (your models per tool) is kept. |
 | `.claude/skills/kanban-*`, `.agents/skills/kanban-*` | **Replaced.** Template-owned skills. |
-| `.mcp.json` `kanban` entries, `.claude/agents/ticket-worker-<tier>.md`, the `# scrum-kanban:mcp` block of `.codex/config.toml`, the `kanban*` entries of `.gemini/settings.json`, `.vscode/mcp.json`, `opencode.jsonc` | **Rewritten** by `scripts/kanban/mcp-setup.mjs` from `tiers.json` and `mcp.models` (skip with `--no-mcp`). Other entries stay. |
+| `.mcp.json` `kanban` entries, `.claude/agents/ticket-worker-<tier>.md`, `ticket-validator-<tier>.md`, `ticket-scout.md`, `autoCompactWindow` in `.claude/settings.json`, the `# scrum-kanban:mcp` block of `.codex/config.toml`, the `kanban*` entries of `.gemini/settings.json`, `.vscode/mcp.json`, `opencode.jsonc` | **Rewritten** by `scripts/kanban/mcp-setup.mjs` from `tiers.json`, `mcp.models`, and `board.json` `cost`, after the board is migrated (skip with `--no-mcp`). Other entries stay. |
 | `.mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`, `.codex/config.toml`, `.gitignore`, `.gitattributes` | Missing entries are added. |
 
 `upgrade` never touches your tickets' own fields, `tier_override`, or your text outside the marked blocks.
+
+## 0.14.0
+
+1. Update Claude Code to 2.1.296 or later (`claude --version`). Older versions ignore `autoCompactWindow`, and a session then grows to the hard line of the budget hook.
+2. `npx github:earnestangel/Scrum-Kanban-Template upgrade`. It migrates `board.json` (`cost.worker_context` per tier, `hard_at`, `coordinator_reads`, and a `"review"` block), then runs `mcp-setup.mjs`, which writes `autoCompactWindow` into `.claude/settings.json` and the agent files, and adds `ticket-validator-medium`, `ticket-validator-large`, and `ticket-scout`.
+3. Other tools: rerun `node scripts/kanban/mcp-setup.mjs --provider <tool> ...` for the validator and scout entries, and set the tool's own compaction limit ([providers.md](kanban/providers.md) sections 6 to 8).
+4. Restart Claude Code, and trust the folder again if it asks: the new agent files carry their own MCP servers.
+5. **The review gate is on.** A ticket of 2 points or more needs a validation `PASS` before `DONE`. A ticket in `REVIEW` now, from before the upgrade, has none: the coordinator dispatches `ticket-validator-<tier>` with `Validate <ID>.` first. To keep the 0.13 review, set `board.json` `"review": { "validator": "optional" }` (or `"off"`) yourself, run `node scripts/kanban/render-board.mjs`, and commit with `KANBAN_ALLOW_MANUAL_EDIT=1`. Agents cannot change it.
+6. A session no longer stops at 200K: Claude Code compacts it, and the hook only stops tools at 1.5 times the budget. Remove `KANBAN_CONTEXT_CAP=off` from your settings if you set it to get around the 0.13 cap.
+7. Scripts that read `ticket.mjs cost --json`: `over_cap_calls` and `over_cap_cost` are now `over_budget_calls` and `over_budget_cost`; `cap` (a number) is now `budgets` (a list, one per tier seen); `workers` counts ticket workers only, next to the new `validators`, `scouts`, and `other_subagents` (see [cost.md](cost.md)).
+8. After two weeks, run `ticket.mjs cost --days 14` and compare with your 0.13 numbers: context per coordinator call, cost per done ticket, and how many tickets needed a second worker run.
 
 ## 0.13.0
 

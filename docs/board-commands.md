@@ -9,8 +9,9 @@ Every board change goes through `node scripts/kanban/ticket.mjs <command> <ID> .
 | Who | Commands |
 |---|---|
 | Coordinator | `create`, `groom`, `edit`, `status`, `note --type GROOMING` (`--edit`, `--delete`, `--supersedes`, `--link`), `state`, `review`, `close`, `archive`, `recover`, `decision`, `design`, `element` |
-| Worker | `context`, `claim`, `note --type FLAG`, `finding`, `handover` |
-| Anyone | `show`, `stats` |
+| Worker | `context`, `claim`, `checkpoint`, `verify`, `note --type FLAG`, `finding`, `handover` |
+| Validator | `review-pack`, `verify`, `validation` (reads only otherwise) |
+| Anyone | `show`, `stats`, `cost` |
 
 Each command:
 - writes the canonical handover header, and an `AMEND` entry for edits, status moves, and grooming entry fixes;
@@ -44,11 +45,13 @@ Each command:
 | Resume a ticket on another model | `ticket.mjs claim` on any model listed for the tier. For a one-off mismatch, start the session with `KANBAN_INLINE=<ID>` (providers.md section 10). |
 | Handle a blocker | Worker runs `ticket.mjs handover <ID> --status BLOCKED --reason ...`, then stops. That frees the WIP slot. Coordinator resolves it or asks you, then runs `ticket.mjs status <ID> --to TODO`. |
 | Recover a dead worker | At session start the coordinator checks for an `IN_PROGRESS` claim it did not make, asks you, then runs `ticket.mjs recover` (protocol section 5.3). |
-| Review and close a ticket | Coordinator reads `ticket.mjs review-pack <ID>` (acceptance, handover, files changed, flags), reruns `ticket.mjs verify <ID>`, checks acceptance against the diff, and runs `ticket.mjs review <ID> --outcome DONE`, or `--outcome REWORK --reason acceptance\|design\|tests\|scope\|quality\|other` (protocol sections 3.2–3.3). With the design anchor on, the body needs a **Design** line. |
+| Save a worker's place | Worker runs `ticket.mjs checkpoint <ID> --worker <name> --json -` (MCP: `kanban_checkpoint`) with `done`, `left`, `next`, and `files`. The ticket stays `IN_PROGRESS`; after a compaction, or in a new run, the context pack shows the last checkpoint (protocol section 6.5). |
+| Ask about the code while grooming | Coordinator dispatches a scout (`ticket-scout`, `Scout <ID>: <question>`). It reads with CodeGraph and answers in at most 60 lines, so the code stays out of the coordinator's context (protocol section 13.1). |
+| Review and close a ticket | Coordinator dispatches a validator (`ticket-validator-<tier>`, `Validate <ID>.`): it reruns verify, checks each acceptance item against the diff, the design, the scope, and the flags, and records `ticket.mjs validation <ID> --outcome PASS\|FAIL` (protocol section 6.3.2). Coordinator then reads `ticket.mjs review-pack <ID>` (acceptance, handover, validation, files changed, flags) and runs `ticket.mjs review <ID> --outcome DONE`, or `--outcome REWORK --reason acceptance\|design\|tests\|scope\|quality\|other` (protocol sections 3.2–3.3). `DONE` needs a `PASS` on a ticket of 2 points or more (`board.json` `review`). Without one, the coordinator reruns verify and checks acceptance against the diff itself. With the design anchor on, the body needs a **Design** line. |
 | Close a story or epic | When every child is closed it shows `REVIEW`. The coordinator asks you, refreshes the epic's `STATE`, then runs `ticket.mjs close <ID> --body close.md`; the body needs a **Knowledge** line (protocol sections 4.1, 8.2). |
 | Keep a project fact | Write it in the findings folder, then `ticket.mjs finding <file> --summary "<one line>" --agent <name>` (protocol section 6.7). |
 | Shrink the board | Write the story's Digest with `ticket.mjs state <STORY>`, then `ticket.mjs archive <STORY>`, or `ticket.mjs archive all` (protocol section 6.6). |
-| Measure | `ticket.mjs stats`, `ticket.mjs stats --days 14`, `ticket.mjs stats --json`: velocity per tier, rework reasons, and the MCP tools' output size on this machine. `BOARD.md` has a short table. |
+| Measure | `ticket.mjs stats`, `ticket.mjs stats --days 14`, `ticket.mjs stats --json`: velocity per tier, rework reasons, and the MCP tools' output size on this machine. `BOARD.md` has a short table. `ticket.mjs cost --days 14`: what the AI work cost, per kind of agent and per done ticket, compactions, and what filled the coordinator's context ([cost.md](cost.md)). |
 | Regenerate the board | `node scripts/kanban/render-board.mjs` |
 | Validate the board (CI) | `node scripts/kanban/render-board.mjs --check` |
 | Open the web board | `node scripts/kanban/board-server.mjs --open` ([web-board.md](web-board.md)) |

@@ -757,10 +757,10 @@ function inline(src) {
 }
 
 function entryHead(text) {
-  const m = text.match(/^(GROOMING|PROGRESS|REVIEW|FLAG|AMEND|STATE|DECISION)\b\s*(?:\((DELETED|SUPERSEDED)\))?\s*·?\s*(.*)$/);
+  const m = text.match(/^(GROOMING|PROGRESS|CHECKPOINT|VALIDATION|REVIEW|FLAG|AMEND|STATE|DECISION)\b\s*(?:\((DELETED|SUPERSEDED)\))?\s*·?\s*(.*)$/);
   if (!m) return null;
   const parts = m[3].split('·').map((x) => x.trim()).filter(Boolean);
-  let status = m[1] !== 'FLAG' && /^(PAUSED|BLOCKED|REVIEW|ABANDONED|DONE|REWORK|EDITED|DELETED|BACKLOG|TODO|RESOLVED)$/.test(parts.at(-1) ?? '') ? parts.pop() : null;
+  let status = m[1] !== 'FLAG' && /^(PAUSED|BLOCKED|REVIEW|ABANDONED|DONE|REWORK|EDITED|DELETED|BACKLOG|TODO|RESOLVED|PASS|FAIL)$/.test(parts.at(-1) ?? '') ? parts.pop() : null;
   if (m[2] === 'SUPERSEDED') status = 'SUPERSEDED';
   const [date, ...rest] = parts;
   return `<div class="entry-head e-${m[1].toLowerCase()}"><span class="etype">${m[1]}${m[2] === 'DELETED' ? ' (deleted)' : ''}</span>${date ? `<span class="edate" title="${esc(date)}">${esc(fmtDate(date))}</span>` : ''}<span>${inline(rest.join(' · '))}</span><span class="spacer"></span>${status ? statusPill(status) : ''}</div>`;

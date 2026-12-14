@@ -7,7 +7,10 @@
 //   node scripts/kanban/ticket.mjs claim    <ID> --worker <name> --model <model-id> [--out-of-order <reason>] [--worktree]
 //   node scripts/kanban/ticket.mjs renew    <ID>                                  extends the claim's lease (shared state)
 //   node scripts/kanban/ticket.mjs verify   <ID> [--timeout <seconds>] [--tail <lines>]
+//   node scripts/kanban/ticket.mjs checkpoint <ID> [--worker <name>] --json <file|-> | --body <file|-> | --text <md>   before a compaction
 //   node scripts/kanban/ticket.mjs handover <ID> --status REVIEW|PAUSED|BLOCKED|ABANDONED [--reason <text>] --body <file|-> | --text <md> | --json <file|->
+// Validator (--model listed for the ticket's tier, at least "medium"):
+//   node scripts/kanban/ticket.mjs validation <ID> --outcome PASS|FAIL --agent <name> --model <model-id> --json <file|-> | --body <file|-> | --text <md>
 // Coordinator (--model must be listed for "large"):
 //   node scripts/kanban/ticket.mjs create   <TYPE|ID> --title <text> [--parent <ID>] [--points <n>] [--order <n>] [--description <text>] --agent <name> --model <model-id>
 //   node scripts/kanban/ticket.mjs groom    <ID> [--points <n>] [--order <n>] [--file <path>]... [--symbol <name>]... [--entry-point <path>]... [--query <q>]...
@@ -58,8 +61,13 @@
 // verify runs the ticket's verify_cmd, keeps the full log in .kanban/logs/, and prints PASS or FAIL with the
 // failing lines; handover --json REVIEW needs a PASS recorded after the claim. review-pack prints what a
 // reviewer needs in one output: acceptance, the worker's handover, the last verify, the files changed (and
-// those outside the ticket's context.files), open flags. handover --json takes the handover as fields and
-// writes the canonical PROGRESS entry (see docs/kanban/handovers/_TEMPLATE.md for the fields).
+// those outside the ticket's context.files), open flags, the validation. handover --json takes the handover as
+// fields and writes the canonical PROGRESS entry (see docs/kanban/handovers/_TEMPLATE.md for the fields).
+// checkpoint appends a CHECKPOINT entry (done, left, next, files) to an IN_PROGRESS ticket without changing it:
+// what a worker keeps on the board before its conversation is compacted (protocol 13.2). validation appends a
+// VALIDATION entry to a REVIEW ticket: a validator reran verify after the handover and checked each acceptance
+// item, the design, scope, and flags (protocol 6.3.2). review --outcome DONE needs a VALIDATION PASS after the
+// last handover when board.json "review" requires one (default: from 2 points).
 // create picks the next free number for TYPE (task, story, epic, chore, bug) in the width the board uses,
 // or takes a full ID and refuses one that is used, on the board or in the archive. groom sets the grooming
 // fields and the tier the standing rule requires, and moves a BACKLOG ticket to TODO once the Definition of
@@ -110,7 +118,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ARCHIVE_FILE, ARCHIVE_NOTE_DIR, BOARD_FILE, CLOSED, DESIGN_FILE, DIGEST_MAX_LINES, FIB, GROUPS, HANDOVER_DIR, KNOWLEDGE_FILE, STUB_FIELDS, deriveContainers, digestLines,
-  contentHash, findTicket, formatHeader, groomingProblems, hasLabel, isContainer, labelValue, liveTickets, loadArchive, loadBoard, nowIso, parseNote, readNote, recordScriptWrites, stamp,
+  contentHash, findTicket, formatHeader, groomingProblems, hasLabel, isContainer, labelValue, liveTickets, loadArchive, loadBoard, nowIso, parseNote, readNote, recordScriptWrites, reviewConfig, stamp,
   stateProblems, tickets, toIso, velocity, withState,
 } from './board-lib.mjs';
 import { DESIGN_STATES, adrConfig, adrInfo, adrsOf, anchorOn, fileHash, isBuilt, loadLedger, refsOf, sourceDrift, ticketsByElement } from './design-lib.mjs';
@@ -153,6 +161,8 @@ const FLAGS = {
   share: ['remote', 'local', 'lease-hours', 'worktrees', ...ACTOR],
   worktree: ['remove', ...ACTOR],
   handover: ['status', 'reason', 'worker', 'json', ...ENTRY],
+  checkpoint: ['worker', 'json', ...ENTRY],
+  validation: ['outcome', 'json', ...ENTRY, ...ACTOR],
   note: ['type', 'agent', 'model', 'from', 'summary', 'edit', 'delete', 'reason', 'supersedes', 'link', ...ENTRY],
   review: ['outcome', 'reason', 'reviewer', 'model', ...ENTRY],
   'review-pack': ['base'],
@@ -249,7 +259,7 @@ function tx(mutate, message) {
 }
 const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
 // A ticket worked in a git worktree: its commands run there, on that checkout's board and notes.
-if (store && !inWorktree && ['context', 'show', 'verify', 'handover', 'review-pack', 'review', 'renew', 'claim', 'recover'].includes(cmd)) {
+if (store && !inWorktree && ['context', 'show', 'verify', 'checkpoint', 'handover', 'validation', 'review-pack', 'review', 'renew', 'claim', 'recover'].includes(cmd)) {
   const w = store.snapshot().worktrees[String(id).toUpperCase()];
   if (w && !samePath(w.path, root)) {
     if (!fs.existsSync(path.join(w.path, 'scripts', 'kanban', 'ticket.mjs'))) fail(`${w.ticket} is worked in ${w.path} (${w.branch}), which is gone. Remove the record with: ticket.mjs worktree ${w.ticket} --remove ...`);
@@ -388,6 +398,13 @@ function readVerify(tid) {
   } catch {
     return null;
   }
+}
+// The worker's last REVIEW handover of a ticket, and the last VALIDATION entry written after it (protocol 6.3.2).
+function reviewRound(tid) {
+  const entries = parseNote(current(notePath(tid)) ?? readNote(root, tid) ?? '').entries.filter((e) => !e.mark && e.date);
+  const handover = entries.filter((e) => e.type === 'PROGRESS' && e.status === 'REVIEW').at(-1) ?? null;
+  const validation = handover ? entries.filter((e) => e.n > handover.n && e.type === 'VALIDATION').at(-1) ?? null : null;
+  return { handover, validation };
 }
 // The text under "**<label>**" (or "### <label>") up to the next section label, or null.
 function sectionText(text, label) {
@@ -544,7 +561,8 @@ if (cmd === 'archive' && id.toLowerCase() === 'all') {
 }
 
 // What the AI work cost (protocol 13), from Claude Code's transcripts of this project: coordinator sessions
-// and workers, context per call, the calls above the cap, cost per done ticket, the most expensive sessions.
+// and subagent runs (workers, validators, scouts), context per call, compactions, the calls above the budget,
+// what filled the coordinator's context, cost per done ticket, the most expensive sessions and tickets.
 if (cmd === 'cost') {
   const cfg = costConfig(board);
   const days = Number(opts.days ?? 14);
@@ -552,39 +570,53 @@ if (cmd === 'cost') {
   if (!(days > 0) || !(top >= 0)) fail('--days and --top need numbers above 0.');
   const dir = opts.transcripts ? path.resolve(opts.transcripts) : transcriptsDir(root);
   const runs = await scanAll(recentTranscripts(dir, days), cfg);
-  const main = runs.filter((r) => !r.worker);
-  const workers = runs.filter((r) => r.worker);
+  const of = (kind) => runs.filter((r) => r.kind === kind);
+  const main = of('coordinator');
   const sum = (l, k) => l.reduce((n, r) => n + r[k], 0);
   const total = sum(runs, 'cost');
   const since = new Date(Date.now() - days * 86400e3).toISOString();
   const done = tickets(board).filter((t) => t.status === 'DONE' && t.done_at >= since && !isContainer(t, tickets(board))).length;
   const median = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)] : 0);
   const byTicket = {};
-  for (const w of workers) if (w.ticket) (byTicket[w.ticket] ??= { cost: 0, runs: 0 }), (byTicket[w.ticket].cost += w.cost), byTicket[w.ticket].runs++;
+  for (const w of runs.filter((r) => r.kind !== 'coordinator' && r.ticket)) {
+    const x = (byTicket[w.ticket] ??= { cost: 0, runs: 0, worker_runs: 0 });
+    x.cost += w.cost;
+    x.runs++;
+    if (w.kind === 'worker') x.worker_runs++;
+  }
   const unpriced = {};
   for (const r of runs) for (const [m, n] of Object.entries(r.unpriced)) unpriced[m] = (unpriced[m] ?? 0) + n;
-  const group = (l, cap) => ({
+  const group = (l) => ({
     runs: l.length,
     cost: sum(l, 'cost'),
     calls: sum(l, 'calls'),
     context_avg: sum(l, 'calls') ? Math.round(sum(l, 'contextSum') / sum(l, 'calls')) : 0,
     context_max: Math.max(0, ...l.map((r) => r.maxContext)),
-    cap,
-    over_cap_calls: sum(l, 'overCap'),
-    over_cap_cost: sum(l, 'overCapCost'),
+    budgets: [...new Set(l.map((r) => r.cap))].sort((x, y) => x - y),
+    compactions: sum(l, 'compactions'),
+    over_budget_calls: sum(l, 'overCap'),
+    over_budget_cost: sum(l, 'overCapCost'),
     run_median: median(l.map((r) => r.cost)),
     start_median: median(l.map((r) => r.start ?? 0)),
   });
+  // What the tools put into the coordinator's context, in tokens (about 4 characters each), by kind of tool.
+  const filled = {};
+  for (const r of main) for (const [k, n] of Object.entries(r.toolOut)) filled[k] = (filled[k] ?? 0) + n;
   const report = {
     days,
     transcripts: dir,
     total,
-    coordinator: group(main, cfg.coordinator_context),
-    workers: group(workers, cfg.worker_context),
+    coordinator: group(main),
+    workers: group(of('worker')),
+    validators: group(of('validator')),
+    scouts: group(of('scout')),
+    other_subagents: group(of('other')),
+    coordinator_tool_output: filled,
     done_tickets: done,
     per_done_ticket: done ? total / done : null,
-    sessions: main.sort((a, b) => b.cost - a.cost).slice(0, top).map((r) => ({ at: r.first, cost: r.cost, calls: r.calls, context_avg: Math.round(r.contextSum / r.calls), context_max: r.maxContext })),
+    sessions: main.sort((a, b) => b.cost - a.cost).slice(0, top).map((r) => ({ at: r.first, cost: r.cost, calls: r.calls, context_avg: Math.round(r.contextSum / r.calls), context_max: r.maxContext, compactions: r.compactions })),
     tickets: Object.entries(byTicket).sort((a, b) => b[1].cost - a[1].cost).slice(0, top).map(([id, x]) => ({ id, ...x })),
+    restarted_tickets: Object.entries(byTicket).filter(([, x]) => x.worker_runs > 1).length,
     unpriced,
   };
   if (opts.json) {
@@ -595,19 +627,27 @@ if (cmd === 'cost') {
     console.log(`No Claude Code transcripts in the last ${days} days in ${dir}. Other tools: the board tools' output is in .kanban/usage.jsonl (ticket.mjs stats).`);
     process.exit(0);
   }
-  const pct = (n) => (total ? `${Math.round((n / total) * 100)}%` : '0%');
+  const pct = (n, of = total) => (of ? `${Math.round((n / of) * 100)}%` : '0%');
   const line = (name, g, unit) =>
-    `${name}: ${g.runs} ${unit}, ${money(g.cost)} (${pct(g.cost)}), ${g.calls} calls. Context per call: average ${kTok(g.context_avg)}, largest ${kTok(g.context_max)}. Above the ${kTok(g.cap)} cap: ${g.over_cap_calls} calls, ${money(g.over_cap_cost)}.`;
+    `${name}: ${g.runs} ${unit}, ${money(g.cost)} (${pct(g.cost)}), ${g.calls} calls. Context per call: average ${kTok(g.context_avg)}, largest ${kTok(g.context_max)}. ` +
+    `${g.compactions} compaction${g.compactions === 1 ? '' : 's'}. Above the ${g.budgets.map(kTok).join('/')} budget: ${g.over_budget_calls} calls, ${money(g.over_budget_cost)}.`;
   console.log(`AI cost, last ${days} days: ${money(total)} (list prices, board.json cost.prices; transcripts in ${dir})`);
   console.log(`  ${line('Coordinator sessions', report.coordinator, 'sessions')}`);
   console.log(`  ${line('Workers', report.workers, 'runs')} Median run ${money(report.workers.run_median)}.`);
+  for (const [name, g] of [['Validators', report.validators], ['Scouts', report.scouts], ['Other subagents', report.other_subagents]]) if (g.runs) console.log(`  ${line(name, g, 'runs')}`);
   console.log(`  Before any work, a session reads ${kTok(report.coordinator.start_median)} and a worker ${kTok(report.workers.start_median)} (median first call): system prompt, tool definitions, instructions. Every call carries it; fewer MCP servers and shorter instructions lower it.`);
-  if (done) console.log(`  ${done} tickets DONE in these days: ${money(total / done)} per ticket (${money(report.coordinator.cost / done)} coordinator, ${money(report.workers.cost / done)} workers).`);
-  if (report.sessions.length) console.log(`  Most expensive sessions: ${report.sessions.map((r) => `${String(r.at).slice(0, 10)} ${money(r.cost)} (${r.calls} calls, average ${kTok(r.context_avg)})`).join('; ')}`);
+  const filledTotal = Object.values(filled).reduce((n, x) => n + x, 0);
+  if (filledTotal) {
+    const parts = Object.entries(filled).sort((a, b) => b[1] - a[1]).filter(([, n]) => n / filledTotal >= 0.03);
+    console.log(`  What tools put into the coordinator's context: ${kTok(filledTotal)} tokens; ${parts.map(([k, n]) => `${k} ${pct(n, filledTotal)}`).join(', ')}. Code, logs and command output belong in a scout's or a validator's context (protocol 13.1).`);
+  }
+  if (done) console.log(`  ${done} tickets DONE in these days: ${money(total / done)} per ticket (${money(report.coordinator.cost / done)} coordinator, ${money((total - report.coordinator.cost) / done)} subagents).`);
+  if (report.restarted_tickets) console.log(`  ${report.restarted_tickets} ticket${report.restarted_tickets === 1 ? '' : 's'} took more than one worker run (PAUSED, BLOCKED, or REWORK): each new run reads the ticket again.`);
+  if (report.sessions.length) console.log(`  Most expensive sessions: ${report.sessions.map((r) => `${String(r.at).slice(0, 10)} ${money(r.cost)} (${r.calls} calls, average ${kTok(r.context_avg)}${r.compactions ? `, ${r.compactions} compaction${r.compactions === 1 ? '' : 's'}` : ''})`).join('; ')}`);
   if (report.tickets.length) console.log(`  Most expensive tickets: ${report.tickets.map((x) => `${x.id} ${money(x.cost)}${x.runs > 1 ? ` (${x.runs} runs)` : ''}`).join('; ')}`);
   if (Object.keys(unpriced).length) console.log(`  No price for: ${Object.entries(unpriced).map(([m, n]) => `${m} (${n} calls)`).join(', ')}. Add them to board.json cost.prices.`);
-  const over = report.coordinator.over_cap_cost + report.workers.over_cap_cost;
-  if (over > total * 0.25) console.log(`  ${pct(over)} of the cost came from calls above the cap. Shorter sessions cost less for the same work (protocol 13).`);
+  const over = sum([report.coordinator, report.workers, report.validators, report.scouts, report.other_subagents], 'over_budget_cost');
+  if (over > total * 0.25) console.log(`  ${pct(over)} of the cost came from calls above the budget. Is auto-compact on (autoCompactWindow, written by mcp-setup.mjs; Claude Code 2.1.296 or later)? (protocol 13.2)`);
   process.exit(0);
 }
 
@@ -1197,6 +1237,14 @@ const retier = () => {
 // A 1 point chore claimed on a large-tier model that is not listed for the chore's tier: the coordinator runs it.
 const coordinatorRuns = (model) => !fitsTier(model, tier) && coordinatorMayRun(typed) && fitsTier(model, 'large');
 const workerActor = (name, model) => ({ name, role: coordinatorRuns(model) ? 'coordinator' : 'worker', model: model ?? null, tier: model ? actorTier(model, coordinatorRuns(model) ? 'large' : tier) : null });
+// A validator runs on the ticket's tier, at least "medium" (protocol 6.3.2); a model of a higher tier may too.
+const validatorTier = () => (TIERS.indexOf(tier) > TIERS.indexOf('medium') ? tier : 'medium');
+const fitsFrom = (model, want) => TIERS.slice(TIERS.indexOf(want)).some((k) => fitsTier(model, k));
+// Whether this ticket needs a VALIDATION PASS before DONE (board.json "review").
+const needsValidation = () => {
+  const rv = reviewConfig(board);
+  return rv.validator === 'required' && (Number(t?.points) || 0) >= rv.validator_min_points;
+};
 
 const clearClaim = () => {
   t.assignee = null;
@@ -1348,7 +1396,9 @@ switch (cmd) {
     for (const nid of noteIds) {
       const parsed = parseNote(readNote(root, nid) ?? '');
       const own = nid === id;
-      const live = parsed.entries.filter((e) => !e.mark && (own || ['GROOMING', 'FLAG', 'DECISION'].includes(e.type)));
+      // Of the ticket's own CHECKPOINT entries only the last counts: it says where the work stands.
+      const lastCheckpoint = own ? parsed.entries.filter((e) => e.type === 'CHECKPOINT').at(-1) : null;
+      const live = parsed.entries.filter((e) => !e.mark && (own || ['GROOMING', 'FLAG', 'DECISION'].includes(e.type)) && (e.type !== 'CHECKPOINT' || e === lastCheckpoint));
       const skipped = parsed.entries.filter((e) => e.mark).length;
       if (own && parsed.state) blocks.push({ nid, own, text: `### ${nid} STATE\n\n${parsed.state.body}\n` });
       for (const e of live) blocks.push({ nid, own, text: `### ${nid} entry ${e.n}: ${e.header.replace(/^##\s*/, '')}\n\n${e.body}\n` });
@@ -1445,10 +1495,15 @@ switch (cmd) {
     }
     out.push('## Acceptance', '', ...(t.acceptance ?? []).map((a, i) => `${i + 1}. ${a}`), '');
     const last = parseNote(readNote(root, id) ?? '').entries.filter((e) => e.type === 'PROGRESS' && !e.mark).at(-1);
-    out.push('## Handover', '', last ? `*${last.header.replace(/^##\s*/, '')}*\n\n${cap(last.body, 8000)}` : '*No PROGRESS entry yet.*', '');
+    const { handover, validation } = reviewRound(id);
+    // With a validation, the validator has read the handover against the diff: a shorter handover is enough here.
+    out.push('## Handover', '', last ? `*${last.header.replace(/^##\s*/, '')}*\n\n${cap(last.body, validation ? 3000 : 8000)}` : '*No PROGRESS entry yet.*', '');
+    if (validation) out.push(`## Validation: ${validation.status ?? '?'}`, '', `*${validation.header.replace(/^##\s*/, '')}*`, '', cap(validation.body, 8000), '');
+    else if (t.status === 'REVIEW' && handover && reviewConfig(board).validator !== 'off') out.push('## Validation', '', needsValidation() ? `None yet; DONE needs a PASS (board.json review). Dispatch ticket-validator-${validatorTier()} with "Validate ${id}."` : `None. Optional here (board.json review); a validator reads the diff so you do not have to: "Validate ${id}." to ticket-validator-${validatorTier()}.`, '');
     const v = readVerify(id);
     const claimedAt = (t.claims ?? []).at(-1)?.claimed_at ?? t.claimed_at;
-    out.push('## Verify', '', v ? `Last run on this machine: ${v.ok ? 'PASS' : 'FAIL'} at ${v.at}${claimedAt && v.at < claimedAt ? ', before the last claim' : ''}, ${v.seconds}s. Log: ${v.log}` : 'No run recorded on this machine.', `Rerun it before DONE (protocol 3.3): ticket.mjs verify ${id}`, '');
+    const rerun = v && handover && v.at >= handover.date;
+    out.push('## Verify', '', v ? `Last run on this machine: ${v.ok ? 'PASS' : 'FAIL'} at ${v.at}${claimedAt && v.at < claimedAt ? ', before the last claim' : ''}${rerun ? ', after the handover' : ''}, ${v.seconds}s. Log: ${v.log}` : 'No run recorded on this machine.', rerun && v.ok ? 'Verify passed after the handover (protocol 3.3).' : `Rerun it after the handover before DONE (protocol 3.3): ticket.mjs verify ${id}`, '');
     // Files changed in the working tree (workers do not commit), and on the branch since --base.
     const git = (...a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
     const changed = new Set();
@@ -1468,7 +1523,7 @@ switch (cmd) {
     if (refsOf(t).length || t.design?.na) out.push('## Design', '', ...(t.design?.na ? [`No design element: ${t.design.na}`] : refsOf(t).map((r) => `- ${r} ${elementsById.get(r)?.title ?? '(not in the ledger)'}: ${elementsById.get(r)?.source ?? ''}`)), '', 'The DONE review needs a **Design** line (protocol 10.6).', '');
     const active = all.filter((x) => x.status === 'IN_PROGRESS' && !isContainer(x, all) && x.id !== id);
     if (active.length) out.push(`Also IN_PROGRESS: ${active.map((x) => x.id).join(', ')}; their edits may be in the files above.`, '');
-    out.push(`Next: ticket.mjs review ${id} --outcome DONE, or --outcome REWORK --reason ${REWORK_REASONS.join('|')}.`);
+    out.push(`Next: ticket.mjs review ${id} --outcome DONE, or --outcome REWORK --reason ${REWORK_REASONS.join('|')}.${needsValidation() && validation?.status !== 'PASS' ? ' DONE waits on a VALIDATION PASS.' : ''}`);
     console.log(out.join('\n'));
     break;
   }
@@ -1530,6 +1585,44 @@ switch (cmd) {
     commit(`${id} claimed by ${opts.worker} on ${opts.model} (tier ${tier}).${lease ? ` Shared claim for ${me} until ${lease}; every verify renews it (or: ticket.mjs renew ${id}).` : ''}`);
     if (own) console.log(`Note: the coordinator runs this 1 point chore itself (protocol 6.3.1). Hand it over with ticket.mjs handover when done.`);
     else if (!fits) console.log(`Note: ${opts.model} is not listed for tier "${tier}". The user approved it with KANBAN_INLINE; record that approval in the PROGRESS entry.`);
+    break;
+  }
+
+  // A worker's checkpoint (protocol 6.5, 13.2): what is done, what is left, the next step, and the files touched,
+  // written before the conversation is compacted. The ticket stays IN_PROGRESS; the context pack shows it.
+  case 'checkpoint': {
+    if (isCont || t.status !== 'IN_PROGRESS') fail(`${id} is ${t.status}; a checkpoint is for an IN_PROGRESS ticket.`);
+    if (opts.worker && opts.worker !== t.assignee) fail(`${id} is claimed by ${t.assignee}, not ${opts.worker}.`);
+    renewQuietly();
+    const text = opts.json ? structuredCheckpoint() : body();
+    appendEntry(id, formatHeader('CHECKPOINT', `${t.assignee ?? 'unknown'}${t.worker_model ? ` (${t.worker_model})` : ''}`), text);
+    stamp(t, workerActor(t.assignee, t.worker_model));
+    saveBoard();
+    commit(`${id}: checkpoint written. After a compaction, read it again with: ticket.mjs context ${id}`);
+    break;
+  }
+
+  // A validator's check of a REVIEW ticket (protocol 6.3.2): verify rerun after the handover, each acceptance
+  // item against the diff, the design, scope, and flags. The coordinator reviews from this entry.
+  case 'validation': {
+    need('outcome', 'agent', 'model');
+    const outcome = opts.outcome.toUpperCase();
+    if (!['PASS', 'FAIL'].includes(outcome)) fail('--outcome must be PASS or FAIL.');
+    if (isCont) fail(`${id} has children; its tasks are validated, not the ${typed.type}.`);
+    if (t.status !== 'REVIEW') fail(`${id} is ${t.status}; only a REVIEW ticket is validated.`);
+    const want = validatorTier();
+    if (!fitsFrom(opts.model, want)) requireTier(opts.model, want, `Validating ${id} (tier "${tier}")`);
+    const { handover } = reviewRound(id);
+    if (!handover) fail(`${id} has no REVIEW handover (PROGRESS entry) to validate.`);
+    const v = readVerify(id);
+    if (!v || v.at < handover.date) fail(`a validation needs verify run after the handover of ${handover.date}. Run: node scripts/kanban/ticket.mjs verify ${id}`);
+    if (outcome === 'PASS' && !v.ok) fail(`the verify run at ${v.at} failed (log ${v.log}). With a failing verify the validation is FAIL.`);
+    const text = opts.json ? structuredValidation(outcome, v) : body();
+    if (!opts.json && outcome === 'PASS' && designOn() && !hasLabel(text, 'Design check')) fail('a PASS validation needs a "**Design check**" section: each design element in design.refs compared with its source file (protocol 10.6).');
+    appendEntry(id, formatHeader('VALIDATION', `${opts.agent} (${opts.model})`, outcome), text);
+    stamp(t, { name: opts.agent, role: 'validator', model: opts.model, tier: tiersOfModel(opts.model, tierModels.models).filter((k) => TIERS.indexOf(k) >= TIERS.indexOf(want))[0] ?? want });
+    saveBoard();
+    commit(`${id} validation ${outcome}. ${outcome === 'PASS' ? 'The coordinator reviews it from this entry: ticket.mjs review-pack, then review.' : 'The coordinator sends it back with the findings (review --outcome REWORK), or asks for another validation.'}`);
     break;
   }
 
@@ -1661,6 +1754,16 @@ switch (cmd) {
       if (designOn() && !hasLabel(body(), 'Design')) fail('a DONE review needs a "**Design**" line: what the coordinator compared with the design sources, and the result (protocol 10.6).');
       if (t.design?.stale) fail(`design source ${t.design.stale.source} changed while ${id} was open. Check the work against it, then run: ticket.mjs groom ${id} --design-reviewed "<text>"`);
       if (t.design?.pending) fail(`${id} has no design link. Give it one before it closes: ticket.mjs groom ${id} --design-ref <D-ID> | --design-na "<reason>" (protocol 10.3).`);
+      if (needsValidation()) {
+        const { validation } = reviewRound(id);
+        if (validation?.status !== 'PASS') {
+          const rv = reviewConfig(board);
+          fail(
+            `${id} (${t.points} points) needs a VALIDATION PASS after its last handover before DONE (board.json review.validator "${rv.validator}", from ${rv.validator_min_points} points; protocol 6.3.2). ` +
+              (validation ? `The last validation is ${validation.status}: send it back with --outcome REWORK and its findings, or ask for another validation.` : `Dispatch ticket-validator-${validatorTier()} with "Validate ${id}."`),
+          );
+        }
+      }
       if (typed.type === 'story') {
         knowledgeLine(body(), 'a story review');
         epicStateGate(t, typed);
@@ -2101,6 +2204,60 @@ function structuredHandover(status) {
   if (h.choices_made !== undefined) out.push('**Choices I made**', ...bullets(list('choices_made'), 'None.'), '');
   if (list('questions').length) out.push('**Questions for the user**', ...bullets(list('questions')), '');
   if (list('flags_addressed').length) out.push('**Flags addressed**', ...bullets(list('flags_addressed')), '');
+  if (typeof h.notes === 'string' && h.notes.trim()) out.push('**Notes**', h.notes.trim(), '');
+  return out.join('\n').trim();
+}
+
+// checkpoint --json: { done, left, next, files, notes }. "left" and "next" are what the worker reads after a
+// compaction, so they are required.
+function structuredCheckpoint() {
+  if (hasBody()) fail('use --json, or --body/--text, not both.');
+  const h = readJson(opts.json);
+  const FIELDS = ['done', 'left', 'next', 'files', 'notes'];
+  for (const k of Object.keys(h)) if (!FIELDS.includes(k)) fail(`checkpoint --json takes ${FIELDS.join(', ')}; "${k}" is not one of them.`);
+  const list = (k) => (h[k] == null ? [] : typeof h[k] === 'string' ? [h[k]] : Array.isArray(h[k]) && h[k].every((x) => typeof x === 'string') ? h[k] : fail(`"${k}" must be a list of strings.`));
+  if (typeof h.next !== 'string' || !h.next.trim()) fail('a checkpoint needs "next": the next step, precise enough to continue from after a compaction.');
+  if (!list('left').length) fail('a checkpoint needs "left": what is still to do (the acceptance items not met yet).');
+  const bullets = (items, none) => (items.length ? items.map((x) => `- ${x}`) : [none]);
+  const v = readVerify(id);
+  const out = ['**Done**', ...bullets(list('done'), 'Nothing yet.'), '', '**Left**', ...bullets(list('left')), '', '**Next**', h.next.trim(), ''];
+  out.push('**Files**', ...bullets(list('files'), 'None yet.'), '');
+  const claimedAt = (t.claims ?? []).at(-1)?.claimed_at ?? t.claimed_at ?? '';
+  if (v && v.at >= claimedAt) out.push('**Last verify**', `${v.ok ? 'PASS' : 'FAIL'} at ${v.at} (log ${v.log}).`, '');
+  if (typeof h.notes === 'string' && h.notes.trim()) out.push('**Notes**', h.notes.trim(), '');
+  return out.join('\n').trim();
+}
+
+// validation --json: { summary, acceptance: [{ met, evidence }], design_check, scope, flags_checked, findings, notes }.
+// PASS needs every acceptance item met with evidence (file:line in the diff, a test name, a command result) and,
+// with design sources, "design_check". FAIL needs at least one finding or an item not met.
+function structuredValidation(outcome, v) {
+  if (hasBody()) fail('use --json, or --body/--text, not both.');
+  const h = readJson(opts.json);
+  const FIELDS = ['summary', 'acceptance', 'design_check', 'scope', 'flags_checked', 'findings', 'notes'];
+  for (const k of Object.keys(h)) if (!FIELDS.includes(k)) fail(`validation --json takes ${FIELDS.join(', ')}; "${k}" is not one of them.`);
+  if (typeof h.summary !== 'string' || !h.summary.trim()) fail('the validation needs "summary": the verdict and why, in a few lines.');
+  const list = (k) => (h[k] == null ? [] : Array.isArray(h[k]) && h[k].every((x) => typeof x === 'string') ? h[k] : fail(`"${k}" must be a list of strings.`));
+  const want = t.acceptance ?? [];
+  const acc = h.acceptance ?? [];
+  if (!Array.isArray(acc) || !acc.every((a) => a && typeof a === 'object' && typeof a.met === 'boolean')) fail('"acceptance" is a list of { "met": true|false, "evidence": "<file:line, test, or command result>" }, one per acceptance item of the ticket, in its order.');
+  if (acc.length !== want.length) fail(`the ticket has ${want.length} acceptance item${want.length === 1 ? '' : 's'}; "acceptance" has ${acc.length}. Give one { "met", "evidence" } per item, in order.`);
+  const unmet = acc.map((a, i) => (a.met && String(a.evidence ?? '').trim() ? null : i + 1)).filter(Boolean);
+  if (outcome === 'PASS') {
+    if (unmet.length) fail(`acceptance item${unmet.length === 1 ? '' : 's'} ${unmet.join(', ')} ${unmet.length === 1 ? 'is' : 'are'} not met or have no evidence: the validation is FAIL.`);
+    if (designOn() && !(typeof h.design_check === 'string' && h.design_check.trim())) fail('a PASS validation needs "design_check": each design element in design.refs compared with its source file (protocol 10.6).');
+  } else if (!unmet.length && !list('findings').length) fail('a FAIL validation needs "findings" (what is wrong, with file:line) or an acceptance item that is not met.');
+  const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+  const bullets = (items, none) => (items.length ? items.map((x) => `- ${x}`) : [none]);
+  const out = ['**Summary**', h.summary.trim(), ''];
+  out.push('**Verify**', `\`${v.cmd}\`: ${v.ok ? 'PASS' : 'FAIL'} at ${v.at}, ${v.seconds}s, rerun after the handover (log ${v.log} on the validator's machine).`, '');
+  out.push('**Acceptance**', '| # | Criterion | Met | Evidence |', '|---|---|---|---|');
+  acc.forEach((a, i) => out.push(`| ${i + 1} | ${cell(want[i])} | ${a.met ? 'yes' : 'no'} | ${cell(a.evidence)} |`));
+  out.push('');
+  if (typeof h.design_check === 'string' && h.design_check.trim()) out.push('**Design check**', h.design_check.trim(), '');
+  if (typeof h.scope === 'string' && h.scope.trim()) out.push('**Scope**', h.scope.trim(), '');
+  if (list('flags_checked').length) out.push('**Flags checked**', ...bullets(list('flags_checked')), '');
+  out.push('**Findings**', ...bullets(list('findings'), 'None.'), '');
   if (typeof h.notes === 'string' && h.notes.trim()) out.push('**Notes**', h.notes.trim(), '');
   return out.join('\n').trim();
 }

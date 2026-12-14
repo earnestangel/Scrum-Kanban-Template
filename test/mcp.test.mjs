@@ -203,7 +203,7 @@ test('mcp-server: role-scoped tools; a worker runs a ticket with tool calls only
   ]);
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const names = list.result.tools.map((t) => t.name);
-  assert.deepEqual(names.sort(), ['kanban_ask', 'kanban_claim', 'kanban_context', 'kanban_decision_status', 'kanban_finding', 'kanban_flag', 'kanban_handover', 'kanban_lock', 'kanban_protocol', 'kanban_renew', 'kanban_show', 'kanban_team', 'kanban_unlock', 'kanban_verify']);
+  assert.deepEqual(names.sort(), ['kanban_ask', 'kanban_checkpoint', 'kanban_claim', 'kanban_context', 'kanban_decision_status', 'kanban_finding', 'kanban_flag', 'kanban_handover', 'kanban_lock', 'kanban_protocol', 'kanban_renew', 'kanban_show', 'kanban_team', 'kanban_unlock', 'kanban_verify']);
   const [context, claimed, verified, handed, groom, protocol] = calls;
   assert.match(text(context), /# Context pack: TASK-001/);
   assert.equal(text(claimed), 'TASK-001 claimed by medium-worker on claude-sonnet-5-5 (tier medium).');
@@ -309,7 +309,7 @@ test('installer: skills for every tool, .kanban/ ignored, MCP entries written', 
   spawnSync('git', ['init', '-q', dir]);
   const r = spawnSync(process.execPath, [path.resolve('bin/scrum-kanban.mjs'), 'init', '--no-git-hooks'], { cwd: dir, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr + r.stdout);
-  for (const d of ['.claude/skills', '.agents/skills']) for (const s of ['kanban-worker', 'kanban-coordinator']) assert.ok(fs.existsSync(path.join(dir, d, s, 'SKILL.md')), `${d}/${s}`);
+  for (const d of ['.claude/skills', '.agents/skills']) for (const s of ['kanban-worker', 'kanban-coordinator', 'kanban-validator']) assert.ok(fs.existsSync(path.join(dir, d, s, 'SKILL.md')), `${d}/${s}`);
   assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^\.kanban\/$/m);
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')).mcpServers.kanban);
   assert.ok(fs.existsSync(path.join(dir, '.claude/agents/ticket-worker-medium.md')));

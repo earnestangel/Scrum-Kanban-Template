@@ -19,8 +19,18 @@
   },
   "cost": {
     "coordinator_context": 200000,
-    "worker_context": 200000,
-    "warn_at": 0.8
+    "worker_context": {
+      "small": 100000,
+      "medium": 200000,
+      "large": 200000
+    },
+    "warn_at": 0.8,
+    "hard_at": 1.5,
+    "coordinator_reads": 40000
+  },
+  "review": {
+    "validator": "required",
+    "validator_min_points": 2
   },
   "_ticket_template": {
     "id": "TASK-001",

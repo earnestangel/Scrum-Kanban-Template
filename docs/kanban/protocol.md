@@ -11,8 +11,12 @@ The protocol is **provider-agnostic**. Claude Code, Gemini CLI, Codex, opencode,
 |---|---|---|
 | **Coordinator** | `large` (main session) | Grooms tickets, writes grooming handovers, dispatches the worker, reviews results, talks to the user. Never executes a ticket itself (section 6.3.1). |
 | **Worker** | `ticket.model` | Executes one groomed ticket with the Worker Procedure (section 6.5). Does not groom, re-scope, or start other tickets. |
+| **Validator** | `medium`, or the ticket's tier when higher | Checks one `REVIEW` ticket before the coordinator's review: reruns `verify_cmd`, reads the diff against each acceptance item, the design, the scope, and the flags, and records a `VALIDATION` entry, `PASS` or `FAIL` (section 6.3.2). Changes no file. |
+| **Scout** | `medium` | Answers one question about the code for the coordinator, for grooming or a decision, with file:line references in 60 lines or fewer (section 13.1). Changes no file and no ticket. |
 
 The saving comes from doing the expensive exploration **once**, during grooming, and handing the result to the worker. The worker can run on a cheaper tier. A worker that has to rediscover the code wastes that saving. Sections 3 and 6 exist to prevent this.
+
+The validator and the scout keep code out of the coordinator's context. Everything the coordinator reads stays in its conversation and is paid again, at the `large` price, on every later call. A validator or a scout reads the code in its own context, on the `medium` tier, and the coordinator reads only its short answer (section 13).
 
 ### 1.2. Model Tiers
 Tickets name a tier, not a model. Model names change often, so the tier is the contract. The model columns below are a guide. **`docs/kanban/tiers.json`** is the project's binding map: it lists the model IDs that count as each tier (patterns, for example `"medium": ["*sonnet*", "*gpt-6-luna*"]`). Without the file, Claude models only: `*opus*`, `*sonnet*`, `*haiku*`. **Only the user** edits `tiers.json`. Setup per tool and gateway (LiteLLM, Bedrock, Codex, Gemini, opencode, others): [providers.md](providers.md).
@@ -50,17 +54,20 @@ These are hard lines. `AGENTS.md` repeats them, so every provider loads them.
 - Build something other than the design, or leave part of it out, without an accepted ADR (section 10.4). Set an ADR to accepted, or set `KANBAN_ALLOW_ADR_ACCEPT`. An ADR is accepted by the developers' vote (section 11), or by the user on a board without `team.json`.
 - Vote, sign a vote, or write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `docs/kanban/team.json`. Only the developers vote, on the web board (section 11.4). A gap in a ticket or the design is a question for them (`kanban_ask`), never a choice.
 - Keep a project fact only in a provider's private memory. Project facts go into the findings folder and `KNOWLEDGE.md` (section 6.7). Provider memory holds the user's preferences only.
+- Keep working past its context budget when the conversation was not compacted (section 13.2). Below the budget, put what must survive on the board (the coordinator: the `STATE` block; a worker: a `CHECKPOINT` entry) and go on; a compaction is not a reason to wrap up or to hand over `PAUSED`.
+- Write a `VALIDATION` entry unless it is the validator of that ticket, or change a file as a validator or a scout (section 6.3.2).
 
 **The coordinator MUST NOT:**
 - Execute a ticket itself. It dispatches a worker on the ticket's tier (section 6.3.1). The one exception is a 1 point mechanical chore (section 6.3.1).
 - Edit files outside `docs/kanban/` and `coordinator_paths` (section 6.1) while a ticket is `IN_PROGRESS`. That ticket's worker owns the checkout.
+- Read code, logs, or command output at length. A question about the code goes to a scout, a review to a validator (section 13.1); past `cost.coordinator_reads` the Claude Code hook stops the reading.
 
 **The coordinator MUST:**
 - Keep `board.json` authoritative and `BOARD.md` rendered.
 - Groom a ticket before it enters `TODO`.
 - Reconcile orphaned claims at session start (section 5.3).
 - Resolve or escalate every `BLOCKED` ticket.
-- Check the Definition of Done (section 3.3) before it sets `DONE`.
+- Check the Definition of Done (section 3.3) before it sets `DONE`, after a validator's `PASS` when `board.json` `review` requires one (section 6.3.2).
 - Keep the `STATE` block of every open epic and story true (section 6.2.1), and refresh the epic's `STATE` before each story under it closes.
 - Record everything that waits on the user with `ticket.mjs decision` (section 5.4), not in a note.
 - Check every ticket against the design sources when it grooms and when it reviews (section 10), once the project has declared them.
@@ -137,8 +144,9 @@ A structured handover (`ticket.mjs handover --json`, MCP: `kanban_handover`) che
 
 ### 3.3. Definition of Done
 The coordinator sets `DONE` only when all of these are true:
-- It re-ran `verify_cmd` itself, and the command passes.
-- It checked each `acceptance` item against the diff.
+- `verify_cmd` passes, rerun after the worker's handover: by the validator (its `VALIDATION` entry cannot be written without that run), or by the coordinator itself on a ticket without a validation.
+- Each `acceptance` item was checked against the diff: by the validator, whose `VALIDATION · … · PASS` entry gives the evidence per item, or by the coordinator.
+- When `board.json` `review.validator` is `required` (the default) and the ticket has `review.validator_min_points` points or more (default 2): the last `VALIDATION` entry after the last handover is `PASS` (section 6.3.2). `ticket.mjs review --outcome DONE` refuses it before.
 - When the board declares design sources: it compared the result with the design sources of the ticket's `design.refs`, and its `REVIEW` entry has a **Design** line that says what it compared and the result (section 10.6). `ticket.mjs review` refuses a `DONE` body without it.
 - For a Story, and when it closes a Story or an Epic with `ticket.mjs close`: the entry has a **Knowledge** line that names the findings written for it, or says `none` (section 6.7), and the epic's `STATE` block was refreshed since the last Story under it closed (section 6.2.1).
 - For a Story with a `proof_cmd` (every Story when `proof.required` is on): the developers approved its latest proof run (section 11.5). `ticket.mjs close` refuses it before.
@@ -260,18 +268,20 @@ A worker can die while it holds the only `IN_PROGRESS` slot: a crash, a closed t
 - `docs/kanban/handovers/<ID>.md`: One note file per ticket, epic, or story. Template: `docs/kanban/handovers/_TEMPLATE.md`.
 
 ### 6.2. Note Entry Types
-A note file is a log under one rewritable `STATE` block (section 6.2.1). Agents **append** dated entries with `ticket.mjs`; they never delete earlier entries. One correction is `note --type GROOMING --edit <n> | --delete <n> --reason "<why>"`: it rewrites grooming entry `n` (numbered 1..n in file order; `show` lists them) and appends an `AMEND` entry that keeps the old text. An entry that no longer holds is not deleted and not edited: a newer entry supersedes it (below). There are six entry types:
+A note file is a log under one rewritable `STATE` block (section 6.2.1). Agents **append** dated entries with `ticket.mjs`; they never delete earlier entries. One correction is `note --type GROOMING --edit <n> | --delete <n> --reason "<why>"`: it rewrites grooming entry `n` (numbered 1..n in file order; `show` lists them) and appends an `AMEND` entry that keeps the old text. An entry that no longer holds is not deleted and not edited: a newer entry supersedes it (below). There are eight entry types:
 
 | Entry | Written by | When | Content |
 |---|---|---|---|
 | `GROOMING` | Coordinator | When the ticket enters `TODO` | Approach, relevant code found, pitfalls, what is out of scope. |
 | `PROGRESS` | Worker (coordinator on recovery) | On `PAUSED`, `BLOCKED`, `REVIEW`, `ABANDONED` | Files changed, verification results, decisions, next steps. `BLOCKED` adds the unblock condition. |
+| `CHECKPOINT` | Worker, through `ticket.mjs checkpoint` (`kanban_checkpoint`) | While the ticket is `IN_PROGRESS`, after a step, and when the context nears its budget (section 13.2) | **Done**, **Left**, **Next** (the one next step), **Files**, and the last verify result. The ticket stays `IN_PROGRESS`. The context pack shows only the last one. |
+| `VALIDATION` | Validator, through `ticket.mjs validation` (`kanban_validation`) | On a `REVIEW` ticket, after it reran verify (section 6.3.2) | Summary, one verdict with file:line evidence per acceptance item, the design check, the scope, the flags, and the findings. The header ends in `PASS` or `FAIL`. |
 | `REVIEW` | Coordinator | When it reviews a `REVIEW` ticket | `verify_cmd` rerun result, acceptance checklist, and the outcome `DONE` or `REWORK` with issues. |
 | `FLAG` | Any agent | Any time it finds something that affects **another** ticket | What was found, where (file:line), and why it matters to that ticket. |
 | `AMEND` | Coordinator, through `ticket.mjs` | On `edit`, `status`, and a grooming entry `--edit` or `--delete` | What changed (old and new values, or the old entry text), and the reason. The header ends in `EDITED`, `DELETED`, or the new status. |
 | `DECISION` | Coordinator, through `ticket.mjs decision --apply` (`--resolve` on a board without `team.json`) | When a decision card passed (section 11), or the user answered an entry of `decisions_pending` | The question, the outcome and how it passed, the votes and comments. The header ends in `RESOLVED`. |
 
-**Superseding an entry.** When a later decision makes a `GROOMING` or `FLAG` entry wrong (for example an ADR brings into scope what the epic's first entry put out of scope), the coordinator writes the new entry with `ticket.mjs note <ID> --type GROOMING --supersedes [<NOTE-ID>#]<n>`. `<n>` is the entry's number in its note (`show <ID>` lists them); `<NOTE-ID>#` names another note. The old entry keeps its text; its header becomes `## GROOMING (SUPERSEDED) · …` and a line under it names the entry that replaced it. `PROGRESS`, `REVIEW`, and `AMEND` entries are history and are never superseded.
+**Superseding an entry.** When a later decision makes a `GROOMING` or `FLAG` entry wrong (for example an ADR brings into scope what the epic's first entry put out of scope), the coordinator writes the new entry with `ticket.mjs note <ID> --type GROOMING --supersedes [<NOTE-ID>#]<n>`. `<n>` is the entry's number in its note (`show <ID>` lists them); `<NOTE-ID>#` names another note. The old entry keeps its text; its header becomes `## GROOMING (SUPERSEDED) · …` and a line under it names the entry that replaced it. `PROGRESS`, `CHECKPOINT`, `VALIDATION`, `REVIEW`, and `AMEND` entries are history and are never superseded.
 
 `FLAG` entries go into the **target** ticket's note file, not the author's. Example: while working on TASK-042, a worker finds that `UserRepo.save` has no transaction and TASK-050 will depend on it. The worker appends a `FLAG` entry to `handovers/TASK-050.md` (creating it from the template if needed) and adds a line to `HANDOVERS.md`. TASK-050 already lists its own note in `handovers`, so no `board.json` change is needed. If a finding applies to a whole story or epic, append it to that story's or epic's note file instead, and add that ID to the `handovers` field of every affected unstarted ticket. `--link <ID>` (repeatable) or `--link children` on the `note` command does that in the same step. `groom --handover <ID>` may name a ticket whose note does not exist yet; the command creates the empty note.
 
@@ -291,7 +301,7 @@ Before starting a ticket, a worker runs `node scripts/kanban/ticket.mjs context 
 3. The design elements in `design.refs`, with the path of each design source (section 10). The worker opens those files.
 4. The knowledge index, `KNOWLEDGE.md` (section 6.7). The worker opens a finding when its line touches the work.
 5. The `STATE` block of the Epic, then of the Story (section 6.2.1).
-6. The entries that are not superseded or deleted: `GROOMING`, `FLAG`, and `DECISION` entries of the Epic's note, the Story's note, and every note in the ticket's `handovers` field, then every entry of the ticket's own note.
+6. The entries that are not superseded or deleted: `GROOMING`, `FLAG`, and `DECISION` entries of the Epic's note, the Story's note, and every note in the ticket's `handovers` field, then every entry of the ticket's own note, of its `CHECKPOINT` entries only the last.
 7. The last `PROGRESS` entry of every ticket in `requires`.
 
 With `--budget <tokens>` (MCP: `kanban_context`, default 6000), the pack keeps only the findings whose line names the ticket's files, symbols, or tickets, or whose `(paths: ...)` covers its files (`finding --paths`), and counts the others; for a required ticket with a structured handover it gives the **Summary** and the path of the full entry.
@@ -306,7 +316,7 @@ The coordinator never runs the Worker Procedure (section 6.5) itself. It starts 
 ```text
 Ticket: <TICKET-ID>. Worker name: <provider>-<tier>. Model ID: <model-id>.
 You are the worker. Follow the Worker Procedure in docs/kanban/protocol.md section 6.5 and the Agent Invariants in section 1.3.
-Change the board only with the kanban-worker MCP tools (kanban_context, kanban_claim, kanban_verify, kanban_handover, kanban_flag, kanban_finding), or with node scripts/kanban/ticket.mjs and --terse. Never edit board.json, BOARD.md, or a note by hand.
+Change the board only with the kanban-worker MCP tools (kanban_context, kanban_claim, kanban_verify, kanban_checkpoint, kanban_handover, kanban_flag, kanban_finding), or with node scripts/kanban/ticket.mjs and --terse. Never edit board.json, BOARD.md, or a note by hand.
 ```
 
 The worker name (for example `claude-small`, `gemini-medium`, `codex-large`) goes into `assignee` and the `PROGRESS` entry header, so the review can check the tier.
@@ -325,7 +335,20 @@ The worker name (for example `claude-small`, `gemini-medium`, `codex-large`) goe
 **1 point mechanical chores** are the standing exception. A 1 point Chore whose work is mechanical (a version bump, a regenerated file, a rename, running a script) may be done by a script, or inline by the coordinator on its `large` model, without a worker. It is still recorded with `ticket.mjs`: the coordinator claims it (`claim <ID> --worker <its name> --model <its model>`; `claim` accepts a `large` model for a 1 point chore), does the work, and hands it over with a `PROGRESS` entry. The claim and `last_actor` record the role `coordinator`. Anything that needs judgment is not mechanical and goes to a worker.
 
 ### 6.3.2. Review
-At `REVIEW` the coordinator reads the worker's `PROGRESS` entry and `git diff` of `context.files`, reruns `verify_cmd`, and checks each `acceptance` item. It checks that the `PROGRESS` entry header names a worker and model listed for the ticket's tier in `tiers.json`. A mismatch without recorded user approval goes into the `REVIEW` entry under **Worker tier**. It does not re-explore the code. It records the result in a `REVIEW` entry: `DONE` when the Definition of Done (section 3.3) is met, otherwise `REWORK` and the ticket goes back to `TODO`.
+Review has two steps: a **validator** checks the work against the ticket, and the **coordinator** decides.
+
+**The validator.** When a ticket reaches `REVIEW`, the coordinator dispatches a validator with the prompt `Validate <ID>.`. In Claude Code that is `subagent_type: "ticket-validator-<tier>"`, written by `mcp-setup.mjs` with its own `kanban-validator` MCP server; other tools run a subagent or a headless run with the `kanban-validator-<tier>` server ([providers.md](providers.md)). The validator's tier is `medium`, or the ticket's tier when that is higher; a validator on a higher tier may check a lower ticket. It runs in the main checkout, never in a worktree, and changes no file. It:
+1. reads `kanban_review_pack`;
+2. reruns verify (`kanban_verify`) after the worker's handover. `ticket.mjs validation` refuses a validation without that run, and a `PASS` without a passing one;
+3. reads the change (`git diff` of the files changed, `git status` for new files, CodeGraph for what the change calls), only as far as the acceptance items need;
+4. gives each acceptance item a verdict, met or not, with evidence it checked itself (file:line, a test and its result, a command and its output). The worker's evidence is a claim to check, not proof;
+5. checks the design (each `design.refs` element against its source), the scope (files outside `context.files`), each open flag, and that no test was weakened, skipped, or deleted;
+6. records a `VALIDATION` entry with `kanban_validation` (`ticket.mjs validation <ID> --outcome PASS|FAIL --agent <name> --model <id> --json -`): `PASS` when every item is met with evidence and verify passed, otherwise `FAIL` with findings, each with file:line, that a worker can fix. The command checks the fields: one verdict per acceptance item, the design check when the board declares design sources, findings on a `FAIL`;
+7. answers the coordinator in one line: `<ID> PASS` or `<ID> FAIL: <the main finding>`.
+
+`board.json` `"review"` says when a validation is needed: `validator` is `required` (the default: `review --outcome DONE` refuses a ticket of `validator_min_points` points or more, default 2, without a `PASS` after its last handover), `optional` (the review pack offers one), or `off`. A 1 point ticket needs none by default: its review is short, and a validator would cost more than it saves. Only the user changes `review`, like `wip_limit` and `cost`.
+
+**The coordinator** reads `kanban_review_pack`: the handover, the validation, the verify record, the files changed. With a `PASS` it does not read the diff again. It checks what the validator cannot decide: that the `PROGRESS` entry header names a worker and model listed for the ticket's tier in `tiers.json` (a mismatch without recorded user approval goes into the `REVIEW` entry under **Worker tier**), the design line, and, for a story, the Knowledge line. It records the result in a `REVIEW` entry: `DONE` when the Definition of Done (section 3.3) is met, otherwise `REWORK` with a reason, and the ticket goes back to `TODO`. A `FAIL` goes back as `REWORK` with the validator's findings; the next worker reads them in the context pack. Without a validator (a 1 point ticket, or `review.validator` `off`), the coordinator reruns verify and checks each item against the diff itself. It does not re-explore the code.
 
 ### 6.4. Handover Index
 `docs/kanban/handovers/HANDOVERS.md` lists every `FLAG` entry that is still open, one line each: target ID, source ID, one-line summary. The coordinator removes a line when the target ticket is `DONE` or `ABANDONED`.
@@ -333,7 +356,7 @@ At `REVIEW` the coordinator reads the worker's `PROGRESS` entry and `git diff` o
 ### 6.5. Worker Procedure
 Any agent that executes a ticket follows these steps, whatever its provider. The coordinator already explored the code during grooming and wrote down what it found. The worker uses that work and does not repeat it.
 
-With the `kanban-worker` MCP server, each board step is one tool: `kanban_context` (step 1), `kanban_claim` (4), `kanban_verify` (7), `kanban_flag` and `kanban_finding` (8), `kanban_handover` (9). The tools stamp the worker's name and model from the server entry. On the command line, add `--terse` to every `ticket.mjs` call.
+With the `kanban-worker` MCP server, each board step is one tool: `kanban_context` (step 1), `kanban_claim` (4), `kanban_checkpoint` (6), `kanban_verify` (7), `kanban_flag` and `kanban_finding` (8), `kanban_handover` (9). The tools stamp the worker's name and model from the server entry. On the command line, add `--terse` to every `ticket.mjs` call.
 
 1. **Load the ticket.** Run `node scripts/kanban/ticket.mjs context <ID>`. If `context`, `acceptance`, or `model` is missing in the record, stop and report "ticket is not groomed". Do not groom it.
 2. **Check prerequisites.** Every ID in `requires` must be `DONE`. If not, stop and report which ones are not.
@@ -341,18 +364,19 @@ With the `kanban-worker` MCP server, each board step is one tool: `kanban_contex
 4. **Claim the ticket.** Run `node scripts/kanban/ticket.mjs claim <ID> --worker <worker name> --model <the model ID you run on>`. It sets `status` to `IN_PROGRESS`, `assignee`, `claimed_at` (ISO 8601 UTC), and `worker_model`, appends your claim to `claims`, stamps `last_actor`, and renders the board. It refuses when the WIP slot is taken, a `requires` ticket is not `DONE`, your model is not listed for the ticket's tier, an ADR it depends on is not accepted, a user decision blocks it, its design source changed, its Story or Epic has no `STATE` block, or a ticket with a lower `order` can start. On a refusal, stop and report it; do not work around it.
 5. **Load the code with CodeGraph first** (section 7). Run **all** queries in `context.codegraph_queries` before any other code search, with the `codegraph_explore` MCP tool, or with `codegraph explore "<query>"` in the shell when MCP is not available. Treat the returned source as already read. Before an edit, read only the line range you change. If there is no `.codegraph/` directory, start from `context.files`.
 6. **Implement.** Change only what the acceptance criteria need. Stay inside `context.files` where possible. If you must change a file that is not listed, add it to `context.files` and say why in the `PROGRESS` entry.
+   **Checkpoint** after each finished part, and when the context hook says the budget is near: `node scripts/kanban/ticket.mjs checkpoint <ID> --worker <worker name> --json -` with `done`, `left`, `next` (the one next step), and `files`. The ticket stays `IN_PROGRESS`. When the conversation is compacted (section 13.2), call `kanban_context` with the ticket ID and continue from the last checkpoint: do not hand over `PAUSED` for the budget, and do not start the ticket again.
 7. **Verify.** Run `node scripts/kanban/ticket.mjs verify <ID>`: it runs `verify_cmd`, keeps the log, and prints the result and the failing lines. Check every item in `acceptance`. Fix failures inside the ticket's scope. Do not weaken or skip tests. If a failure is outside the ticket's scope, the ticket is `BLOCKED` (step 9).
    When the ticket has `design.refs`, compare the result with each design source and write the **Design check** section (section 10.6). If the design cannot be built as drawn, the ticket is `BLOCKED`: do not build something else.
 8. **Flag other tickets.** If you find something that affects a different ticket, story, or epic, run `node scripts/kanban/ticket.mjs note <TARGET-ID> --type FLAG --from <ID> --agent <worker name> --model <model ID> --summary "<one line>" --body <file|->`. It appends the `FLAG` entry to that note file (section 6.2) and the line to `HANDOVERS.md`. Do not work on the other ticket. If you learn a fact about the project that later tickets need (a trap, a path, a setup step), write it as a finding and index it: `node scripts/kanban/ticket.mjs finding <file> --summary "<one line>" --agent <worker name>` (section 6.7). Do not keep it in your provider's memory.
 9. **Hand over.** Give the handover as fields: `node scripts/kanban/ticket.mjs handover <ID> --status <STATUS> --json -` with `summary`, `files_changed`, `acceptance` (one `{ met, evidence }` per item, in order), `choices_made`, `questions`, `flags_addressed`, and `design_check` (see `_TEMPLATE.md`); the script writes the entry (add `--reason "<text>"` for `BLOCKED`). A free-form body (`--body <file|->`) is still accepted. Include any new CodeGraph queries that helped. Pick the status:
    - `REVIEW` when every Ready for Review item (section 3.2) is true;
    - `BLOCKED` when a blocker from section 5 stops you. Set `blocked_reason` and write the unblock condition;
-   - `PAUSED` when you must stop for another reason and the work can resume as is.
+   - `PAUSED` when you must stop for another reason and the work can resume as is (in Claude Code: also when the context hook stops your tools, past the hard line of section 13.2).
 
    The command clears `assignee`, `claimed_at`, and `worker_model`, closes your claim, records you as `done_by` on a `REVIEW` handover, and renders the board.
 10. **Report** to the coordinator or the user in 10 lines or fewer: status, files changed, `verify_cmd` result, flags raised, open questions.
 
-The Agent Invariants (section 1.3) apply throughout. In addition: work on one ticket only, never groom or re-estimate another ticket, and never edit `board.json`, `BOARD.md`, or a note by hand; `context`, `claim`, `handover`, `note --type FLAG`, `finding`, and `show` are the worker's commands. If the ticket is wrong or too large, set it to `BLOCKED` and stop.
+The Agent Invariants (section 1.3) apply throughout. In addition: work on one ticket only, never groom or re-estimate another ticket, and never edit `board.json`, `BOARD.md`, or a note by hand; `context`, `claim`, `checkpoint`, `verify`, `handover`, `note --type FLAG`, `finding`, and `show` are the worker's commands. If the ticket is wrong or too large, set it to `BLOCKED` and stop.
 
 ### 6.6. Archive
 A board that keeps every closed ticket grows until agents cannot read it. `render-board.mjs` warns when `board.json` is larger than `size_limit_kb` (default 300) and names the Stories whose children can be archived.
@@ -597,28 +621,39 @@ Several developers, each with a coordinator session and workers, share one board
 
 Every model call sends the whole conversation again, so a call's input cost is its context size times the model's price. Cost follows context size and model, not the amount of work. Measured on a long-running project, three quarters of the spend was long coordinator sessions on the large tier carrying 300K tokens or more into every call; the ticket workers did all the tickets for the other quarter.
 
+Two things make a context large: how long a conversation runs, and what goes into it. Code, logs, diffs, and command output are most of it, and the coordinator, on the most expensive tier, is where they cost most. Stopping a session at a size and starting a new one (0.13) bounds the first, but each restart pays again for the system prompt, the brief, and the work of finding the place again, and a worker stopped halfway hands its ticket to a fresh worker that reads it all again. Version 0.14 bounds the size by **compaction** instead (section 13.2), and keeps code out of the coordinator's context by giving the reading to the **scout** and the **validator** (section 13.1).
+
 ### 13.1. The lane
 | The change | Lane |
 |---|---|
 | One file, about 30 lines or fewer, no new requirement (a typo, a config value, a one-line fix) | A new, short chat session on a medium-tier model. No ticket. Ended when done. |
-| A question about the code | A new chat session on a medium-tier model, with CodeGraph. |
+| A question about the code from the user | A new chat session on a medium-tier model, with CodeGraph. |
+| A question about the code that the coordinator needs (grooming, a decision, a `BLOCKED` ticket) | A **scout**: `Scout <ID>: <question>` or `Scout: <question>`, to `ticket-scout` in Claude Code (a `medium` subagent with the `kanban-scout` server elsewhere). It reads the code in its own context and answers in 60 lines or fewer, with file:line references, never file contents. For grooming it returns the files, symbols, CodeGraph queries, acceptance candidates, the narrowest `verify_cmd`, the risks and questions, and a split when the work is more than 5 points. |
+| Checking a `REVIEW` ticket against its acceptance | A **validator** (section 6.3.2). |
 | Anything with acceptance criteria, more than one file, or a design or mockup behind it | A ticket. |
 
 A ticket has a fixed cost: grooming and review on the coordinator. Below that size a chat is cheaper; above it the ticket is.
 
-### 13.2. The context cap
-- `board.json` `"cost"`: `coordinator_context` (default 200,000 tokens) and `worker_context` (default 200,000) are the most one model call may read; `warn_at` (default 0.8) is where the agent is told to finish its step. A fresh session already reads 60K to 90K tokens before any work.
-- At the warning line the agent finishes the current step. At the cap:
-  - **The coordinator** records what is open in the epic or story `STATE` block (or a note), tells the user where things stand, and ends the session. The next one starts from `kanban_brief`.
-  - **A worker** hands over `PAUSED` with what is done and what is left (or `REVIEW` when every acceptance item is met and verify passed). The coordinator dispatches a fresh worker, which continues from the note.
-- In Claude Code a hook (`scripts/hooks/context-cap.mjs`) enforces it: once, at the warning line, a note; at the cap, every tool that makes the context grow is denied, and only the wrap-up stays allowed. The user lifts it for one session with `KANBAN_CONTEXT_CAP=off`; agents never set it. Other tools follow the rule from the skills.
+The coordinator coordinates: it reads the board, the notes, the docs, and the short answers of its subagents. Code, logs, and command output it reads stay in its context and are paid again, at the `large` price, on every later call. `board.json` `cost.coordinator_reads` (default 40,000 tokens) is how much of that it may read between two compactions. In Claude Code the context hook counts it (Read of a file outside `docs/` and not Markdown, Grep, Glob, shell commands other than `ticket.mjs` and git bookkeeping, web tools, CodeGraph), says so once at `warn_at`, and past the limit denies more reading with the way to dispatch it instead. The limit does not apply while the coordinator runs a ticket itself (a 1 point chore, or `KANBAN_INLINE`).
+
+### 13.2. The context budget
+- `board.json` `"cost"`: `coordinator_context` (default 200,000 tokens) and `worker_context`, one per tier (default `small` 100,000, `medium` 200,000, `large` 200,000), are the budgets; validators and scouts take the budget of their tier. `warn_at` (default 0.8) is where the agent is told to put its state on the board; `hard_at` (default 1.5) is the hard line. A fresh session already reads 60K to 90K tokens before any work.
+- **At the budget the conversation is compacted, and the agent goes on.** In Claude Code, `node scripts/kanban/mcp-setup.mjs` writes `autoCompactWindow` (Claude Code 2.1.296 or later) from these numbers: the coordinator's into `.claude/settings.json`, each agent's into its agent file. Claude Code allows no window below 100,000 tokens. Other tools: set their own compaction limit to the same number ([providers.md](providers.md)).
+- At the warning line, once per compaction:
+  - **The coordinator** brings the `STATE` block of each open story up to date and records decisions in their notes, finishes the current step, and goes on. It does not wrap up or end the session.
+  - **A worker** writes a `CHECKPOINT` (section 6.5 step 6) and goes on; after the compaction it calls `kanban_context` and continues from the checkpoint. It does not hand over `PAUSED` for the budget.
+  - **A validator** or **a scout** records its validation or returns its answer soon.
+- Before a compaction, the hook tells the summary what to keep (every ID in play with its status, decisions and why, what is done and open, the next step, files changed, failed commands, questions for the user) and what to drop (file contents, diffs, logs, command output: the board and git hold them). After it, the session start hook puts the active tickets (`IN_PROGRESS`, `REVIEW`, `BLOCKED`) and the `STATE` blocks of their stories and epics back into the context.
+- **The hard line.** A call that reads `hard_at` times the budget means no compaction ran (auto-compact is off, or Claude Code is older). Then the hook does what 0.13 did at the cap: it denies every tool that makes the context grow and allows the wrap-up. The coordinator records what is open in the `STATE` block and asks the user to run `/compact` or start a new session; a worker hands over `PAUSED` (or `REVIEW`); a validator records a `FAIL` with what it could not check; a scout answers with what it has.
+- One session may now carry a whole story: the `STATE` blocks and the checkpoints keep the record, and the compaction keeps the context small. Still start a new session from `kanban_brief` for a new story, or when the user changes the subject.
+- The user lifts the hook for one session with `KANBAN_CONTEXT_CAP=off`; agents never set it. Other tools follow the rule from the skills.
 
 ### 13.3. Keeping calls small
-- The coordinator session starts from `kanban_brief`, never from a long conversation. One story per session.
-- The coordinator does not implement (except 1 point chores), run builds, or read logs and code at length. It explores once at grooming, with CodeGraph, and writes what it found into the ticket, so the worker starts from a small context pack instead of exploring again.
-- A worker runs one ticket, on its tier, from `kanban_context` with the default budget, and reads `verify` failures, not whole logs.
-- Review starts from `kanban_review_pack`.
-- What later work needs goes into the handover, the `STATE` block, or a finding, never only into a conversation, so no conversation needs to stay open.
+- The coordinator session starts from `kanban_brief`, never from a long conversation.
+- The coordinator does not implement (except 1 point chores), run builds, or read logs and code at length (section 13.1). It grooms from a scout's report and its own CodeGraph calls, and writes what it found into the ticket, so the worker starts from a small context pack instead of exploring again.
+- A worker runs one ticket, on its tier, from `kanban_context` with the default budget, reads `verify` failures, not whole logs, and keeps its place in `CHECKPOINT` entries.
+- Review starts from the validator's `VALIDATION` entry and `kanban_review_pack`; with a `PASS` the coordinator does not read the diff.
+- What later work needs goes into the handover, a checkpoint, the `STATE` block, or a finding, never only into a conversation, so a compaction loses nothing.
 
 ### 13.4. Measuring
-`ticket.mjs cost` (MCP `kanban_cost`) reads Claude Code's transcripts of the project and reports, for the last 14 days (`--days`): coordinator sessions and worker runs with their cost, context per call, the calls above the cap and their cost, cost per done ticket, the most expensive sessions and tickets, and how much a session reads before any work. The session start shows the previous session's cost. Prices are list prices; `board.json` `cost.prices` adds or overrides them (models from other providers or gateways have none by default).
+`ticket.mjs cost` (MCP `kanban_cost`) reads Claude Code's transcripts of the project and reports, for the last 14 days (`--days`): the coordinator sessions, worker runs, validator runs, scout runs, and other subagents, each with their cost, context per call, budget, compactions, and the calls above the budget and their cost; what the tools put into the coordinator's context (Read, shell, Grep and Glob, CodeGraph, web, the board tools, subagent reports); cost per done ticket; the tickets that took more than one worker run; the most expensive sessions and tickets; and how much a session reads before any work. The session start shows the previous session's cost. Prices are list prices, with the 1 hour cache write at twice the input price and Haiku 5.5 above 100K tokens at its long-context price; `board.json` `cost.prices` adds or overrides them (models from other providers or gateways have none by default).
