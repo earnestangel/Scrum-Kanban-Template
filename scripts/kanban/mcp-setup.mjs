@@ -14,17 +14,23 @@
 // docs/kanban/tiers.json (user-owned).
 //
 // For each provider with models it writes:
-//   kanban                 the coordinator server, KANBAN_MODEL = the provider's "large" model
-//   kanban-worker-<tier>   a worker server per tier, KANBAN_TIER and KANBAN_MODEL fixed
-// Claude Code keeps worker servers out of the main session: each tier gets an agent,
-// .claude/agents/ticket-worker-<tier>.md, that carries its own kanban-worker server and cannot call the
-// coordinator tools. Other tools list the worker servers next to the coordinator; a worker run enables
-// only its tier's server (docs/kanban/providers.md).
+//   kanban                    the coordinator server, KANBAN_MODEL = the provider's "large" model
+//   kanban-worker-<tier>      a worker server per tier, KANBAN_TIER and KANBAN_MODEL fixed
+//   kanban-validator-<tier>   a validator server for medium and large (protocol 6.3.2)
+//   kanban-scout              the scout server (read only), on the medium model (protocol 13.1)
+// Claude Code keeps these servers out of the main session: each gets an agent in .claude/agents/
+// (ticket-worker-<tier>.md, ticket-validator-<tier>.md, ticket-scout.md) that carries its own server and
+// cannot call the coordinator tools. Other tools list the servers next to the coordinator; a worker,
+// validator, or scout run enables only its own server (docs/kanban/providers.md).
+// Context budgets (board.json "cost", protocol 13.2): Claude Code compacts a conversation at
+// autoCompactWindow. This script sets it in .claude/settings.json to the coordinator budget, and in each
+// agent file to the budget of its tier (Claude Code 2.1.296 or later; at least 100000).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_MODEL, TIERS, loadTierModels, modelFitsTier, resolveClaudeAlias, tiersOfModel } from './tier-policy.mjs';
+import { budgetOf, compactWindow, costConfig } from './cost-lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
@@ -53,6 +59,13 @@ const fail = (msg) => {
 };
 const tiers = loadTierModels(root);
 if (tiers.problem) fail(`docs/kanban/tiers.json: ${tiers.problem}. Ask the user to fix it.`);
+// The context budgets: from board.json "cost", else the defaults.
+let costCfg = costConfig(null);
+try {
+  costCfg = costConfig(JSON.parse(read('docs/kanban/board.json') ?? 'null'));
+} catch {}
+const windowOf = (role, tier) => compactWindow(budgetOf(costCfg, role, tier));
+const VALIDATOR_TIERS = ['medium', 'large'];
 
 // ---------- models per provider ----------
 let cfg = {};
@@ -89,8 +102,12 @@ const servers = (p) => {
   const m = modelsOf(p);
   const out = {};
   if (m.large) out.kanban = { args: [SERVER, '--role', 'coordinator'], env: env(m.large) };
-  // Claude Code workers carry their server in their agent file.
-  if (p !== 'claude') for (const k of TIERS) if (m[k]) out[`kanban-worker-${k}`] = { args: [SERVER, '--role', 'worker'], env: env(m[k], k) };
+  // Claude Code workers, validators, and the scout carry their server in their agent file.
+  if (p !== 'claude') {
+    for (const k of TIERS) if (m[k]) out[`kanban-worker-${k}`] = { args: [SERVER, '--role', 'worker'], env: env(m[k], k) };
+    for (const k of VALIDATOR_TIERS) if (m[k]) out[`kanban-validator-${k}`] = { args: [SERVER, '--role', 'validator'], env: env(m[k], k) };
+    if (m.medium) out['kanban-scout'] = { args: [SERVER, '--role', 'scout'], env: env(m.medium, 'medium') };
+  }
   return out;
 };
 
@@ -117,7 +134,7 @@ function mergeJson(rel, key, entries, shape) {
   }
   obj[key] ??= {};
   // Entries this script wrote before and no longer wants (a tier without a model) go away.
-  for (const n of Object.keys(obj[key])) if (/^kanban(-worker-(small|medium|large))?$/.test(n) && !entries[n]) delete obj[key][n];
+  for (const n of Object.keys(obj[key])) if (/^kanban(-(worker|validator)-(small|medium|large)|-scout)?$/.test(n) && !entries[n]) delete obj[key][n];
   for (const [n, e] of Object.entries(entries)) obj[key][n] = shape(e);
   write(rel, JSON.stringify(obj, null, 2) + '\n');
 }
@@ -128,6 +145,10 @@ for (const p of wanted) {
     mergeJson('.mcp.json', 'mcpServers', entries, (e) => ({ type: 'stdio', command: 'node', args: e.args, env: e.env }));
     const m = modelsOf('claude');
     for (const k of TIERS) if (m[k]) write(`.claude/agents/ticket-worker-${k}.md`, workerAgent(k, m[k]));
+    for (const k of VALIDATOR_TIERS) if (m[k]) write(`.claude/agents/ticket-validator-${k}.md`, validatorAgent(k, m[k]));
+    if (m.medium) write('.claude/agents/ticket-scout.md', scoutAgent(m.medium));
+    // The coordinator's budget: Claude Code compacts the main session there (protocol 13.2).
+    setCompactWindow();
   }
   if (p === 'gemini') mergeJson('.gemini/settings.json', 'mcpServers', entries, (e) => ({ command: 'node', args: e.args, env: e.env }));
   if (p === 'vscode') mergeJson('.vscode/mcp.json', 'servers', entries, (e) => ({ type: 'stdio', command: 'node', args: e.args, env: e.env }));
@@ -151,12 +172,36 @@ if (setting.length) {
   write(CONFIG, JSON.stringify(cfg, null, 2) + '\n');
 }
 
+// autoCompactWindow in .claude/settings.json (kept with the rest of the file as it is).
+function setCompactWindow() {
+  const rel = '.claude/settings.json';
+  const want = windowOf('coordinator');
+  const text = read(rel);
+  let obj = {};
+  if (text !== null) {
+    try {
+      obj = JSON.parse(text);
+    } catch {
+      manual.push(`${rel} is not plain JSON. Set "autoCompactWindow": ${want} in it by hand (the coordinator budget, board.json cost.coordinator_context).`);
+      return;
+    }
+  }
+  if (!want || obj.autoCompactWindow === want) return;
+  obj.autoCompactWindow = want;
+  write(rel, JSON.stringify(obj, null, 2) + '\n');
+}
+
+function aliasOf(model) {
+  return Object.entries(CLAUDE_MODEL).find(([, a]) => resolveClaudeAlias(a).model === model)?.[1] ?? model;
+}
+
 function workerAgent(tier, model) {
-  const alias = Object.entries(CLAUDE_MODEL).find(([, a]) => resolveClaudeAlias(a).model === model)?.[1] ?? model;
+  const alias = aliasOf(model);
   return `---
 name: ticket-worker-${tier}
 description: Executes ONE groomed Kanban ticket of tier "${tier}" (TASK, BUG, CHORE, or a STORY without tasks) through the kanban-worker MCP tools. Give it the ticket ID. Dispatch one per ticket, never in a worktree, only for a ticket whose tier is ${tier}.
 model: ${alias}
+autoCompactWindow: ${windowOf('worker', tier)}
 disallowedTools: mcp__kanban__*
 mcpServers:
   - kanban-worker:
@@ -180,10 +225,77 @@ Your board tools come from the \`kanban-worker\` MCP server. They stamp your nam
 4. Implement exactly the acceptance items, in the ticket's \`context.files\`. A gap in look, wording, or behavior is a question for the user, not a choice.
 5. \`kanban_verify\` until it passes (it also renews a shared claim; on a long stretch without it, \`kanban_renew\`). Before an apply or a deploy to a shared environment, \`kanban_lock\` it, and \`kanban_unlock\` after. Never weaken, skip, or delete a test to make it pass.
 6. \`kanban_handover\` with status REVIEW: a summary, the files changed, one \`{ met, evidence }\` per acceptance item in order, \`choices_made\` ([] if none), questions, how each open flag was addressed, and \`design_check\` when the ticket has design refs.
-7. At the context cap (the hook says when), hand over at once: PAUSED with what is done and what is left, or REVIEW when every acceptance item is met and verify passed. A fresh worker continues from your note.
+7. When the context hook says the budget is near, write \`kanban_checkpoint\` (done, left, next, files) and go on. Claude Code compacts the conversation at the budget; after that, call \`kanban_context\` again and continue from your checkpoint. Do not hand over PAUSED for the budget. Only if the hook stops your tools (the compaction did not run), hand over PAUSED with what is done and what is left.
 8. If you cannot go on (missing dependency, failure outside your files, unclear acceptance, a design you cannot build as drawn), \`kanban_handover\` with status BLOCKED and the reason, then stop.
 
 Never edit \`docs/kanban/\` board files or handover notes by hand. Never commit, push, or open a PR. Project facts you verify go into the findings folder, indexed with \`kanban_finding\`, never into memory. The full procedure: \`kanban_protocol\` section 6.5.
+`;
+}
+
+function validatorAgent(tier, model) {
+  const covers = tier === 'large' ? 'any tier' : 'tier small or medium';
+  return `---
+name: ticket-validator-${tier}
+description: Validates ONE Kanban ticket in REVIEW (${covers}) before the coordinator reviews it - reruns verify, checks each acceptance item against the diff with file:line evidence, the design, scope, flags and tests, and records a VALIDATION entry. Read only. Prompt "Validate <ID>." Dispatch one per REVIEW ticket of 2 points or more, never in a worktree.
+model: ${aliasOf(model)}
+autoCompactWindow: ${windowOf('worker', tier)}
+disallowedTools: Edit, Write, MultiEdit, NotebookEdit, mcp__kanban__*
+mcpServers:
+  - kanban-validator:
+      type: stdio
+      command: node
+      args: ["${SERVER}", "--role", "validator"]
+      env:
+        KANBAN_TIER: "${tier}"
+        KANBAN_MODEL: "${model}"
+---
+
+<!-- ${MARK} from docs/kanban/tiers.json and .scrum-kanban.json; rerun it instead of editing this file. -->
+
+You are a **ticket validator** on tier ${tier}. A worker handed one ticket over for REVIEW. You check its result against the ticket, independently, so the coordinator does not have to read the diff. You change no file.
+
+Your board tools come from the \`kanban-validator\` MCP server. They stamp your name and model.
+
+1. \`kanban_review_pack\` with the ticket ID: acceptance, the worker's handover, files changed, open flags, design.
+2. \`kanban_verify\`. It must run after the handover. A FAIL is a FAIL validation, with the failing lines as findings.
+3. Read the change: \`git diff -- <file>\` for the files changed (workers do not commit), and \`git status\` for new files. When \`.codegraph/\` exists, use \`codegraph_explore\` for what the change calls. Read only what the acceptance items need.
+4. For each acceptance item, in order: met or not, with evidence you checked yourself: file:line in the diff, a test and its result, or a command and its output. The worker's evidence is a claim to check, not proof.
+5. Check the rest of the Definition of Review: the design (each design.refs element against its source file), scope (files outside context.files, and whether the ticket needed them), each open flag, and that no test was weakened, skipped, or deleted.
+6. \`kanban_validation\`: PASS when every item is met with evidence and verify passed; otherwise FAIL with findings, each with file:line, that a worker can fix.
+7. Answer with one line: "<ID> PASS" or "<ID> FAIL: <the main finding>". The coordinator reads the entry on the board.
+
+When the context hook says the budget is near, record the validation with what you have checked. Never edit files or \`docs/kanban/\`, never commit, never fix what you find. The procedure: \`kanban_protocol\` section 6.3.2.
+`;
+}
+
+function scoutAgent(model) {
+  return `---
+name: ticket-scout
+description: Reads the code for the coordinator and answers in a short report with file:line references, so code, logs and diffs stay out of the coordinator's context. Prompt "Scout <ID>: <question>" (for grooming - files, symbols, CodeGraph queries, acceptance candidates, verify command, risks, split) or "Scout: <question>". Read only.
+model: ${aliasOf(model)}
+autoCompactWindow: ${windowOf('worker', 'medium')}
+disallowedTools: Edit, Write, MultiEdit, NotebookEdit, mcp__kanban__*
+mcpServers:
+  - kanban-scout:
+      type: stdio
+      command: node
+      args: ["${SERVER}", "--role", "scout"]
+      env:
+        KANBAN_TIER: "medium"
+        KANBAN_MODEL: "${model}"
+---
+
+<!-- ${MARK} from docs/kanban/tiers.json and .scrum-kanban.json; rerun it instead of editing this file. -->
+
+You are the **scout**. The coordinator coordinates and does not read code; you read it and answer. You change no file and no ticket.
+
+1. With a ticket ID: \`kanban_context\` for what the ticket is about.
+2. When \`.codegraph/\` exists, start with \`codegraph_explore\`; then read only the line ranges you need.
+3. Answer in at most 60 lines. References, not contents: no file bodies, no diffs, no logs.
+   - For grooming: **Files** (path: what changes), **Symbols**, **Entry points**, **CodeGraph queries** that load the code for the worker, **Acceptance candidates** (observable results, each with the file:line it touches), **verify_cmd** (the narrowest command that checks the work), **Risks and questions** (a gap in the design is a question for the user, not a choice), **Split** (when it is more than 5 points).
+   - For a question: the answer, with file:line references, and what you could not find.
+
+Never edit files or \`docs/kanban/\`, never commit. When the context hook says the budget is near, answer with what you have.
 `;
 }
 

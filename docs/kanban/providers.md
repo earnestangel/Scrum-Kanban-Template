@@ -120,7 +120,7 @@ handover note by hand (protocol 6.1). Run `node scripts/kanban/ticket.mjs` witho
 
 ### 3.1. The same commands as MCP tools
 
-`scripts/kanban/mcp-server.mjs` serves these commands as MCP tools, for every MCP client, and `scripts/kanban/mcp-setup.mjs` writes the entries for each tool: a `kanban` coordinator entry and a `kanban-worker-<tier>` entry per tier, each with its model fixed (`KANBAN_MODEL`). The agent then passes no `--model`: the entry decides it, and a worker entry refuses a ticket of another tier. Setup, the tools, and what they save: [docs/mcp.md](../mcp.md) in the template, or run `node scripts/kanban/mcp-setup.mjs --help`.
+`scripts/kanban/mcp-server.mjs` serves these commands as MCP tools, for every MCP client, and `scripts/kanban/mcp-setup.mjs` writes the entries for each tool: a `kanban` coordinator entry, a `kanban-worker-<tier>` entry per tier, a `kanban-validator-<tier>` entry for `medium` and `large`, and a `kanban-scout` entry, each with its model fixed (`KANBAN_MODEL`). The agent then passes no `--model`: the entry decides it, a worker entry refuses a ticket of another tier, and a validator entry a ticket of a higher tier. Setup, the tools, and what they save: [docs/mcp.md](../mcp.md) in the template, or run `node scripts/kanban/mcp-setup.mjs --help`.
 
 ```sh
 node scripts/kanban/mcp-setup.mjs --provider codex --large gpt-6.1-sol --medium gpt-6-luna --small gpt-6-luna
@@ -131,6 +131,8 @@ node scripts/kanban/mcp-setup.mjs --provider codex --large gpt-6.1-sol --medium 
 Native Claude models need no setup. `init` installs the hooks, the `ticket-worker` subagent, and the default tier map.
 
 - The coordinator runs Opus (`/model opus`) and uses the `kanban` MCP tools. It dispatches `ticket-worker-small`, `ticket-worker-medium`, or `ticket-worker-large` (written by `mcp-setup.mjs`): each agent carries its own `kanban-worker` server with its model fixed, and cannot call the coordinator's tools. Without MCP it dispatches `ticket-worker` with `model: "haiku" | "sonnet" | "opus"`.
+- It dispatches `ticket-validator-medium` or `ticket-validator-large` with `Validate <ID>.` for a ticket in `REVIEW`, and `ticket-scout` with `Scout <ID>: <question>` for grooming. Both read only.
+- `mcp-setup.mjs` sets `autoCompactWindow` (Claude Code 2.1.296 or later) from `board.json` `cost`: the coordinator's in `.claude/settings.json`, each agent's in its agent file. Claude Code then compacts a conversation at its budget instead of letting it grow (protocol 13.2).
 - The `worker-delegation.mjs` hook resolves the alias to the real model ID and checks it against `tiers.json`. The protection list is in section 12.
 
 ## 5. Claude Code with other models (LiteLLM, Bedrock, Vertex, gateways)
@@ -180,7 +182,9 @@ Change the board only with node scripts/kanban/ticket.mjs: context, claim, note 
 - The worker must write `docs/kanban/` and run `node`, so the default read-only sandbox is not enough. You choose the sandbox and approval flags, and the coordinator asks you before the first run (protocol 6.3.1).
 - Put the model ID in the prompt, so the worker passes the right `--model` to `ticket.mjs claim`.
 - If Codex is the coordinator, list its model under `large`.
-- MCP: after `mcp-setup.mjs --provider codex ...`, `.codex/config.toml` lists `kanban` and `kanban-worker-<tier>`. Name the tier in the worker prompt ("use the kanban-worker-medium tools"); that entry refuses a ticket of another tier and stamps its own model.
+- MCP: after `mcp-setup.mjs --provider codex ...`, `.codex/config.toml` lists `kanban`, `kanban-worker-<tier>`, `kanban-validator-<tier>`, and `kanban-scout`. Name the entry in the prompt ("use the kanban-worker-medium tools"); a worker entry refuses a ticket of another tier and stamps its own model.
+- Validator: a headless run on a `medium` model with the prompt `Validate <ID>.`, and the `kanban-validator-medium` tools. It runs `verify` and `git diff` and writes only through the board tools; Codex has no hook to stop it from editing, so the prompt and the skill forbid it. Scout: the same with `Scout <ID>: <question>` and `kanban-scout`. The skill `kanban-validator` has both procedures.
+- Context budget: Codex compacts at `model_auto_compact_token_limit`. Set it to the budget of `board.json` `cost` (for example `model_auto_compact_token_limit = 200000` in `.codex/config.toml`); `mcp-setup.mjs` does not write it.
 
 ## 7. Gemini CLI
 
@@ -192,7 +196,7 @@ You are the worker. Follow the Worker Procedure in docs/kanban/protocol.md secti
 Change the board only with node scripts/kanban/ticket.mjs: context, claim, note --type FLAG, finding, handover. Never edit board.json, BOARD.md, or a note by hand."
 ```
 
-List the Gemini model IDs you use in `tiers.json`, for example `"medium": ["gemini-*-flash"]`. MCP: `mcp-setup.mjs --provider gemini ...` writes the `kanban` and `kanban-worker-<tier>` entries into `.gemini/settings.json`. Gemini CLI reads the skills from `.agents/skills/`.
+List the Gemini model IDs you use in `tiers.json`, for example `"medium": ["gemini-*-flash"]`. MCP: `mcp-setup.mjs --provider gemini ...` writes the `kanban`, `kanban-worker-<tier>`, `kanban-validator-<tier>`, and `kanban-scout` entries into `.gemini/settings.json`. Gemini CLI reads the skills from `.agents/skills/`. Run validators and scouts as headless runs, as for Codex. Gemini CLI's own context compression, if your version has it, takes the place of the budget; the template does not set it.
 
 ## 8. opencode
 
@@ -210,7 +214,7 @@ opencode reads `AGENTS.md`. `init` adds CodeGraph to `opencode.jsonc`. Define on
 }
 ```
 
-Headless: `opencode run -m openai/gpt-6-luna "<worker prompt>"`. MCP: `mcp-setup.mjs --provider opencode ...` writes the `kanban` and `kanban-worker-<tier>` entries into `opencode.jsonc` (by hand when the file has comments; the command prints them). Give each worker agent only its tier's worker tools.
+Headless: `opencode run -m openai/gpt-6-luna "<worker prompt>"`. MCP: `mcp-setup.mjs --provider opencode ...` writes the `kanban`, `kanban-worker-<tier>`, `kanban-validator-<tier>`, and `kanban-scout` entries into `opencode.jsonc` (by hand when the file has comments; the command prints them). Give each worker agent only its tier's worker tools. Add a `validator` and a `scout` subagent on a `medium` model the same way, each with only its own tools and no edit permission. Keep opencode's automatic compaction on (`"compaction": { "auto": true }`).
 
 ## 9. Any other agent (Oh My Pi, Aider, Cursor, Copilot, ...)
 
@@ -249,7 +253,7 @@ These environment variables are for the user. Agents never set them, and the pro
 | `KANBAN_ALLOW_TIER_EDIT=1` | Boards without `team.json`: the git `pre-commit` hook accepts staged changes to `tier_override` or `tiers.json`. Set it only for a commit you made yourself. With `team.json`, the developers vote instead. |
 | `KANBAN_ALLOW_MANUAL_EDIT=1` | The git `pre-commit` hook accepts a staged `board.json`, `board-archive.json`, `design.json`, or note that `ticket.mjs` did not write, for example after you resolved a merge conflict in it by hand. Set it only for a commit you made yourself. |
 | `KANBAN_ALLOW_ADR_ACCEPT=1` | Boards without `team.json`: the git `pre-commit` hook accepts a staged change that sets an ADR to an accepted status. Accepting an ADR is your decision (protocol 10.4). Set it only for a commit you made yourself. |
-| `KANBAN_CONTEXT_CAP=off` | Turns off the Claude Code context cap hook for this session (protocol 13.2). The session then grows, and every call costs more. |
+| `KANBAN_CONTEXT_CAP=off` | Turns off the Claude Code context hook for this session (protocol 13.1, 13.2): no warning before a compaction, no summary instructions, no hard line, no reading limit for the coordinator. Compaction itself (`autoCompactWindow`) still runs. |
 | `KANBAN_DELEGATE=off` | Disables the Claude Code `worker-delegation.mjs` hook and the `ticket.mjs` tier checks. Last resort. |
 | `CODEGRAPH_FIRST=strict` or `off` | CodeGraph-first hook mode (Claude Code). `strict` denies every code search until CodeGraph is used; `off` disables the hook. |
 
@@ -275,6 +279,10 @@ These environment variables are for the user. Agents never set them, and the pro
 | Knowledge index complete; Knowledge line on a story close | — | `finding`; `review` and `close` refuse | validates | validates | protocol (facts not in provider memory) |
 | Lane order | — | `claim` refuses, or records `--out-of-order` | warns | warns | — |
 | Archived tickets unchanged, IDs never reused | Edit/Write denied | `archive`, `create` | validates stubs against the archive | validates | — |
+| Validation `PASS` before `DONE` (from `review.validator_min_points`) | validator dispatch only on a `REVIEW` ticket, on its tier or above | `validation` needs a verify after the handover; `review --outcome DONE` refuses without a `PASS` | — | — | protocol |
+| Validator and scout change no file | Edit/Write denied; `ticket.mjs validation` only from a validator | `validation` checks the model's tier | — | — | protocol, sandbox |
+| Context budget | compaction (`autoCompactWindow`); warning, summary instructions, hard line | `checkpoint` | — | — | the tool's own compaction setting, skills |
+| Coordinator reads no code at length | reading limit (`cost.coordinator_reads`) | — | — | — | skills, `ticket.mjs cost` shows it |
 
 Tools without hooks can still edit a board file by hand while they work; the `pre-commit` hash check
 catches it before it is committed. That is why both checks exist.

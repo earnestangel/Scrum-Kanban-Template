@@ -14,7 +14,7 @@ Your tools come from the `kanban-worker` server (in Claude Code, the `ticket-wor
 1. `kanban_context` with the ticket ID. Read it top to bottom. If it says the ticket waits on the user, stop and report.
 2. `kanban_claim`. Do nothing for the ticket before it succeeds. If it refuses (another tier, a user decision, an ADR that is not accepted, a changed design file, lane order), stop and report the message. Do not work around it.
 3. When `.codegraph/` exists, run every `context.codegraph_queries` with `codegraph_explore` before any other code search. Read only the line ranges you change.
-4. Implement exactly the acceptance items, in the ticket's `context.files`. A gap in look, wording, or behavior is a question for the developers, never a choice you make: `kanban_ask` with the options and a short analysis of each, then hand over `BLOCKED`.
+4. Implement exactly the acceptance items, in the ticket's `context.files`. A gap in look, wording, or behavior is a question for the developers, never a choice you make: `kanban_ask` with the options and a short analysis of each, then hand over `BLOCKED`. After each finished part, `kanban_checkpoint` with `done`, `left`, `next` (the one next step), and `files`: it keeps your place on the board.
 5. `kanban_verify` until it passes (it renews a shared claim; on a long stretch without it, `kanban_renew`). Before an apply or a deploy to a shared environment, `kanban_lock` it, and `kanban_unlock` after. If the claim said "Work in <path>", run every command from there and edit only files there. Never weaken, skip, or delete a test to make it pass.
 6. `kanban_handover` with status `REVIEW`:
    - `summary`: what was done, a few lines (later tickets read it);
@@ -23,7 +23,7 @@ Your tools come from the `kanban-worker` server (in Claude Code, the `ticket-wor
    - `choices_made`: what the ticket did not say and what you chose, or `[]`;
    - `questions` for the user, and `flags_addressed` for each open FLAG on the ticket;
    - `design_check` when the ticket has `design.refs`: how the result matches each source file.
-7. At the context cap (`board.json` `cost.worker_context`; in Claude Code a hook says when), hand over now: `PAUSED` with what is done and what is left, or `REVIEW` when every acceptance item is met and verify passed. A fresh worker continues from your note.
+7. **The context budget** (`board.json` `cost.worker_context` of your tier): the conversation is compacted there, and you go on. When the hook says the budget is near, `kanban_checkpoint` now, then continue. After the compaction, `kanban_context` with the ticket ID and continue from your last checkpoint. Do not hand over `PAUSED` for the budget. Only if the hook stops your tools (no compaction ran): hand over `PAUSED` with what is done and what is left, or `REVIEW` when every acceptance item is met and verify passed.
 8. If you cannot go on (missing dependency, failure outside your files, unclear or conflicting acceptance, a design you cannot build as drawn), `kanban_handover` with status `BLOCKED` and the `reason`, then stop.
 
 A finding about another ticket: `kanban_flag`. A verified project fact: write it into the findings folder, then `kanban_finding` with the `paths` it applies to. Never keep a project fact only in your tool's memory.
@@ -33,6 +33,7 @@ A finding about another ticket: `kanban_flag`. A verified project fact: write it
 ```sh
 node scripts/kanban/ticket.mjs context <ID> --budget 6000
 node scripts/kanban/ticket.mjs claim <ID> --worker <name> --model <the model you run on> --terse
+node scripts/kanban/ticket.mjs checkpoint <ID> --worker <name> --json - --terse   # {"done":[], "left":[], "next":"", "files":[]}
 node scripts/kanban/ticket.mjs verify <ID>
 node scripts/kanban/ticket.mjs handover <ID> --status REVIEW --json - --terse   # the fields above, as JSON on stdin
 ```

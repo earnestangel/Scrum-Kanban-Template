@@ -8,7 +8,9 @@
 //
 // What it does:
 // - Schema: "$schema" and "_ticket_template" follow this version; missing top-level keys get their defaults
-//   (design_sources [], adr, knowledge, decisions_pending [], proof, size_limit_kb); legacy WIP keys are removed.
+//   (design_sources [], adr, knowledge, decisions_pending [], proof, size_limit_kb, cost, review); legacy WIP keys are removed.
+// - Context budgets (0.14): "cost" gets hard_at and coordinator_reads; a worker_context of 200000 (the 0.13
+//   default) becomes the per-tier object { small: 100000, medium: 200000, large: 200000 }.
 //   "adr.dir" and "knowledge.dir" are set to the folder the project already has, when one is found.
 // - Tiers: provider model names become tiers; open tickets get the tier the standing rule requires.
 // - Stamps (0.8): created_at, updated_at, last_actor, claims, from the dated entries of each note.
@@ -26,6 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BOARD_FILE, CLOSED, GROUPS, HANDOVER_DIR, KNOWLEDGE_FILE, SIZE_LIMIT_KB, deriveContainers, liveTickets, nowIso, parseNote, recordScriptWrites, toIso } from './board-lib.mjs';
 import { TIERS, loadTierModels, modelFitsTier, policyTier, requiredTier, tierProblem } from './tier-policy.mjs';
+import { COST_DEFAULTS, OLD_WORKER_CONTEXT } from './cost-lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
@@ -87,8 +90,10 @@ const schema = () => ({
   decisions_pending: [],
   // Story proof (protocol 11.5): required makes every story need an approved proof run to close.
   proof: { required: false, runner: 'local', ci_cmd: null, dir: 'test-results' },
-  // The context cap (protocol 13.2): the most tokens one model call may read before the agent wraps up.
-  cost: { coordinator_context: 200000, worker_context: 200000, warn_at: 0.8 },
+  // Context budgets (protocol 13.2): Claude Code compacts a conversation at its budget.
+  cost: { ...COST_DEFAULTS, worker_context: { ...COST_DEFAULTS.worker_context } },
+  // Review (protocol 6.3.2): a validator's PASS before DONE, from validator_min_points points.
+  review: { validator: 'required', validator_min_points: 2 },
   _ticket_template: TICKET_TEMPLATE,
   ...Object.fromEntries(Object.keys(GROUPS).map((g) => [g, []])),
 });
@@ -139,6 +144,19 @@ for (const [k, v] of Object.entries(tpl)) {
 }
 for (const [k, v] of Object.entries(board)) if (!(k in next)) next[k] = v;
 board = next;
+// 0.14: the cost keys this version added, and the per-tier worker budget in place of the old single default.
+if (board.cost && typeof board.cost === 'object' && !Array.isArray(board.cost)) {
+  for (const k of ['hard_at', 'coordinator_reads']) {
+    if (!(k in board.cost)) {
+      board.cost[k] = COST_DEFAULTS[k];
+      log.push(`added     "cost.${k}": ${COST_DEFAULTS[k]}`);
+    }
+  }
+  if (board.cost.worker_context === OLD_WORKER_CONTEXT) {
+    board.cost.worker_context = { ...COST_DEFAULTS.worker_context };
+    log.push(`changed   "cost.worker_context": ${OLD_WORKER_CONTEXT} -> ${JSON.stringify(board.cost.worker_context)} (per tier; the small tier compacts at 100K)`);
+  }
+}
 
 // ---------- tickets ----------
 const live = liveTickets(board).filter((x) => !x.rec.archived);

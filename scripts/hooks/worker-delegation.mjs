@@ -7,6 +7,9 @@
 //   tier follows the standing tier rule (scripts/kanban/tier-policy.mjs), no worktree, and the model the
 //   dispatch really runs on fits the ticket's tier. The Agent `model` alias is resolved through
 //   CLAUDE_CODE_SUBAGENT_MODEL and ANTHROPIC_DEFAULT_<ALIAS>_MODEL before the check.
+// - Dispatch of "ticket-validator-<tier>": the prompt names a REVIEW ticket, the validator's tier is the
+//   ticket's, at least "medium" (a higher one may validate too), and its model fits that tier (protocol 6.3.2).
+//   "ticket-scout" is read only and may be dispatched any time. Neither edits a file.
 // - board.json, BOARD.md, handovers/, .script-writes.json: no agent edits them by hand, whatever its
 //   model or role (Edit/Write/MultiEdit/NotebookEdit, and shell writes). Every change goes through
 //   scripts/kanban/ticket.mjs, which stamps it (protocol 6.1). tiers.json: only the user edits it.
@@ -27,7 +30,7 @@ import path from 'node:path';
 import { ARCHIVE_FILE, BOARD_FILE, BOARD_MD, DESIGN_FILE, HANDOVER_DIR, SCRIPT_WRITES_FILE, isContainer, loadBoard, tickets as flatten } from '../kanban/board-lib.mjs';
 import { adrConfig } from '../kanban/design-lib.mjs';
 import { TIERS_FILE, aliasForTier, coordinatorMayRun, loadTierModels, modelFitsTier, requiredTier, resolveClaudeAlias, tierProblem, tiersOfModel } from '../kanban/tier-policy.mjs';
-import { agentTranscript, allowWithNote, deny, lastModel, readEvent } from './hook-lib.mjs';
+import { SCOUT_TYPE, VALIDATOR_TYPE, WORKER_TYPE, agentRole, agentTranscript, allowWithNote, deny, lastModel, readEvent } from './hook-lib.mjs';
 
 if (process.env.KANBAN_DELEGATE === 'off') process.exit(0);
 const event = await readEvent();
@@ -70,8 +73,9 @@ const byId = new Map(tickets.map((t) => [t.id, t]));
 const active = tickets.filter((t) => t.status === 'IN_PROGRESS' && !isContainer(t, tickets));
 const isSub = !!event.agent_id;
 // Older Claude Code versions send no agent_type; trust them as workers. ticket-worker-<tier> are the MCP workers.
-const WORKER_TYPE = /^ticket-worker(?:-(small|medium|large))?$/;
-const isWorker = isSub && WORKER_TYPE.test(event.agent_type ?? 'ticket-worker');
+const { role: subRole } = agentRole(event);
+const isWorker = isSub && subRole === 'worker';
+const readsOnly = isSub && (subRole === 'validator' || subRole === 'scout');
 const wipLimit = Number.isInteger(board.wip_limit) && board.wip_limit > 0 ? board.wip_limit : 1;
 // The model the calling agent really runs on, from its transcript. Null when unknown; checks that need it pass.
 const actorModel = isSub ? lastModel(agentTranscript(event), { sidechain: true }) : lastModel(event.transcript_path);
@@ -104,6 +108,26 @@ const NOT_YOURS = 'Only the developers vote, on the web board (npm run board:web
 const handEdit = (rel) =>
   `Nobody edits ${rel} by hand (protocol 6.1). Use node scripts/kanban/ticket.mjs: ${BOARD_PATHS.find(([, r]) => r === rel)[2]}. ` +
   'It stamps every change with the time, agent, role, model, and tier. Run it without arguments for the usage.';
+
+// ---------- validator and scout dispatch ----------
+if ((tool === 'Agent' || tool === 'Task') && SCOUT_TYPE.test(String(ti.subagent_type ?? ''))) process.exit(0);
+if ((tool === 'Agent' || tool === 'Task') && VALIDATOR_TYPE.test(String(ti.subagent_type ?? ''))) {
+  const vTier = String(ti.subagent_type).match(VALIDATOR_TYPE)[1] ?? 'medium';
+  const id = (String(ti.prompt ?? '').match(/\b[A-Z]+-\d+\b/g) ?? []).find((m) => byId.has(m));
+  if (!id) deny(`Name the ticket in the ${ti.subagent_type} prompt, for example "Validate TASK-001." (protocol 6.3.2).`);
+  const t = byId.get(id);
+  if (t.status !== 'REVIEW' || isContainer(t, tickets)) deny(`${id} is ${isContainer(t, tickets) ? 'a container' : t.status}. A validator checks a REVIEW ticket that its worker handed over (protocol 6.3.2).`);
+  if (ti.isolation === 'worktree') deny('A validator reads the worker\'s changes in the main checkout. Dispatch it without isolation: "worktree".');
+  const tier = requiredTier(t);
+  const order = ['small', 'medium', 'large'];
+  const want = order.indexOf(tier) > order.indexOf('medium') ? tier : 'medium';
+  if (order.indexOf(vTier) < order.indexOf(want)) deny(`${id} is tier "${tier}": its validator runs on "${want}" or above. Dispatch ticket-validator-${want} (protocol 6.3.2).`);
+  const { model, via } = resolveClaudeAlias(ti.model ?? agentFileModel(ti.subagent_type) ?? '');
+  if (model && !order.slice(order.indexOf(want)).some((k) => fits(model, k))) {
+    deny(`${id} needs a validator on "${want}" or above, but model "${model}"${via ? ` (via ${via})` : ''} is not listed there in ${tierSource} ("${want}": ${listed(want)}). Dispatch ticket-validator-${want} without a model, or with one listed for "${want}" (protocol 1.2).`);
+  }
+  process.exit(0);
+}
 
 // ---------- worker dispatch ----------
 if (tool === 'Agent' || tool === 'Task') {
@@ -147,11 +171,14 @@ if (tool === 'Agent' || tool === 'Task') {
 // ---------- kanban MCP tools (scripts/kanban/mcp-server.mjs) ----------
 // The coordinator server ("kanban") is for the main session on the large tier; the worker servers live in
 // the ticket-worker-<tier> agents. The servers enforce the board rules; this checks who calls them.
-if (/^mcp__kanban(?:-worker[\w-]*)?__/.test(tool)) {
+if (/^mcp__kanban(?:-(?:worker|validator|scout)[\w-]*)?__/.test(tool)) {
   const READ_ONLY = /__(kanban_brief|kanban_show|kanban_context|kanban_protocol|kanban_stats|kanban_review_pack|kanban_verify|kanban_decision_status|kanban_team|kanban_cost)$/;
   if (tool.startsWith('mcp__kanban__')) {
     if (isSub && !READ_ONLY.test(tool)) deny(`${tool} is coordinator work; a subagent never runs it (protocol 1.1, 6.5). Workers use their kanban-worker tools.`);
     if (!isSub && !READ_ONLY.test(tool) && !isCoordinator) deny(notCoordinator());
+  } else if (/^mcp__kanban-(validator|scout)/.test(tool)) {
+    // The validation is the independent check of the worker's result: only a validator agent writes it.
+    if (!isSub) deny(`The ${tool.match(/^mcp__(kanban-\w+)/)[1]} tools belong to the ${tool.includes('validator') ? 'ticket-validator-<tier>' : 'ticket-scout'} agent. Dispatch it ("Validate <ID>." or "Scout <ID>: <question>") instead (protocol 6.3.2, 13.1).`);
   } else if (!isSub && !inline.size) {
     deny('The kanban-worker tools belong to a ticket-worker-<tier> agent. The coordinator dispatches the worker instead of claiming the ticket itself (protocol 6.3.1).');
   }
@@ -205,6 +232,9 @@ if (tool === 'Bash' || tool === 'PowerShell') {
       deny(`The coordinator never executes a ticket. Dispatch ticket-worker for ${id} (protocol 6.3.1). To run it in this session, the user sets KANBAN_INLINE=${id}.`);
     }
     if (sub === 'handover' && !isSub && !isCoordinator && !inline.has(id)) deny(notCoordinator());
+    // A validation is written by a validator, never by the coordinator or a worker (protocol 6.3.2).
+    if (sub === 'validation' && !(isSub && subRole === 'validator')) deny(`ticket.mjs validation is the validator's record. Dispatch ticket-validator-<tier> with "Validate ${id}." (protocol 6.3.2).`);
+    if (sub === 'checkpoint' && readsOnly) deny('A checkpoint is the worker\'s record of its own ticket.');
   }
   process.exit(0);
 }
@@ -227,6 +257,8 @@ if (is('^docs/kanban/(votes|proof)/') || is('^docs/kanban/team\\.json$')) deny(N
 const boardFile = BOARD_PATHS.find(([, r]) => is(`^${r.replace(/\./g, '\\.')}${r.endsWith('/') ? '(?!_TEMPLATE\\.md$)' : '$'}`));
 if (boardFile) deny(handEdit(boardFile[1]));
 
+// Validators and scouts read and report; they never change a file (protocol 6.3.2, 13.1).
+if (readsOnly) deny(`The ${event.agent_type} subagent reads and reports; it changes no file. ${subRole === 'validator' ? 'Findings go into the validation (kanban_validation FAIL); the worker fixes them on REWORK.' : 'Put what you found in your answer; the coordinator grooms or dispatches the change.'}`);
 if (!active.length) process.exit(0);
 if (isWorker) process.exit(0);
 const t = active[0];

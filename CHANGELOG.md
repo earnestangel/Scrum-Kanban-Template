@@ -2,6 +2,41 @@
 
 Upgrade steps for each version: [docs/upgrade.md](docs/upgrade.md).
 
+## 0.14.0
+
+Compaction instead of wrap-up, and code out of the coordinator. In 0.13 every session that reached the cap stopped, wrote its state, and a new session read it all back: on the project that measured it, about a third of each capped session was start-up and wrap-up, workers handed over `PAUSED` halfway and the next run worked the ticket out again, and the cost per done ticket did not fall. The cap was the right size; stopping at it was the wrong move. 0.14 keeps the budget and lets the tool compact the conversation there, with the board as the memory that survives. The other half of the cost was what filled the coordinator: about 59% of its context was code, logs, and command output from reviews and grooming. Two read-only roles now do that reading on a cheaper tier and answer in a few lines. Details: [docs/cost.md](docs/cost.md); rules: protocol sections 6.3.2, 6.5, 13.
+
+### Added
+
+- **Compaction at the budget** (Claude Code 2.1.296 or later): `mcp-setup.mjs` writes `autoCompactWindow` from `board.json` `cost`, the coordinator's into `.claude/settings.json` and each subagent's into its agent file. `--check` and `doctor` report files that no longer match the budgets.
+- **Budgets per tier:** `cost.worker_context` is `{ small: 100000, medium: 200000, large: 200000 }` (a single number still applies to every tier). The `small` budget keeps Haiku 5.5 below its 100K price step. `cost.hard_at` (1.5) and `cost.coordinator_reads` (40000) are new.
+- **The context hook** (`context-cap.mjs`, now also `PreCompact` and `PostToolUse`): at `warn_at` it says once per compaction what to put on the board first (the coordinator: `STATE` blocks; a worker: a checkpoint) and to go on. Before a compaction it tells the summary what to keep (ticket, acceptance, decisions, open questions, the last verify) and what to drop (file contents, logs, command output). At `hard_at` times the budget (no compaction ran) it stops the tools that grow the context, as 0.13 did at the cap.
+- **The reading limit:** the hook counts the code, logs, and command output the main session reads; past `cost.coordinator_reads` tokens between two compactions it denies more reading and names the scout or validator to dispatch.
+- **After a compaction**, `SessionStart` (source `compact`) prints the active tickets and the `STATE` blocks of their stories and epics.
+- **Checkpoints:** `ticket.mjs checkpoint <ID> --worker <name> --json -` and `kanban_checkpoint` record a `CHECKPOINT` entry (`done`, `left`, `next`, `files`, the last verify) on an `IN_PROGRESS` ticket. The context pack shows only the last one. A worker checkpoints at the warning and goes on after the compaction, instead of handing over `PAUSED`.
+- **The validator** (`ticket-validator-medium`, `ticket-validator-large`, the `kanban-validator-<tier>` servers): read only, dispatched with `Validate <ID>.` for a ticket in `REVIEW`. It reruns verify, checks each acceptance item against the diff with its own evidence, the design, the scope, the flags, and that no test was weakened, then records `ticket.mjs validation <ID> --outcome PASS|FAIL` (`kanban_validation`): one verdict per acceptance item, findings with file:line on a `FAIL`. It answers the coordinator in one line. Its tier is `medium`, or the ticket's when higher.
+- **The review gate:** `board.json` `"review": { "validator": "required", "validator_min_points": 2 }`. `review --outcome DONE` refuses a ticket of 2 points or more without a `VALIDATION · PASS` after its last handover. `optional` lets the review pack offer one; `off` keeps the 0.13 review. The review pack shows the validation.
+- **The scout** (`ticket-scout`, the `kanban-scout` server): read only, medium tier, dispatched with `Scout <ID>: <question>` while grooming; answers in at most 60 lines.
+- **The skill `kanban-validator`** (validator and scout), installed with the others.
+- **The cost report** splits subagents into workers, validators, scouts, and other subagents, counts compactions, and shows what filled the coordinator's context by kind of tool.
+
+### Changed
+
+- The worker no longer hands over `PAUSED` at the budget; it checkpoints and continues. `PAUSED` is for when the hook stops its tools at the hard line.
+- The coordinator does not read code at length: grooming questions go to a scout, review reading to a validator (`AGENTS.md`, protocol 1.3, 13.1). With a `PASS` it decides from the review pack without reading the diff again.
+- One coordinator session may carry a whole story; a new session is for a new story, not for a full context.
+- The installer migrates `board.json` before `mcp-setup.mjs`, so the agent files take the migrated budgets.
+- `KANBAN_CONTEXT_CAP=off` now turns off the warning, the summary instructions, the hard line, and the reading limit. Compaction itself still runs.
+- Protocol: `CHECKPOINT` and `VALIDATION` entry types (eight in all), the validator in the Definition of Done (3.3) and the review (6.3.2), section 13 rewritten around the budget.
+
+### Breaking
+
+- **The review gate is on by default.** Tickets in `REVIEW` at upgrade time need a validation before `DONE`, or set `review.validator` to `optional`.
+- **`ticket.mjs cost --json`:** `over_cap_calls`, `over_cap_cost` are now `over_budget_calls`, `over_budget_cost`; `cap` (a number) is now `budgets` (a list); `workers` counts ticket workers only.
+- **`validator` is a role** in `last_actor.role` and the `ROLES` list; tools that read it should expect it.
+- **Claude Code 2.1.296 or later** for `autoCompactWindow`. On older versions sessions grow until the hard line stops them.
+- A `worker_context` of 200000 (the 0.13 default) is migrated to the per-tier object; another number is kept and applies to every tier.
+
 ## 0.13.0
 
 Cost controls. Measured on a long-running project, three quarters of the AI spend was long coordinator sessions carrying 300K tokens or more into every call; the ticket workers did every ticket for the rest. Cost follows context size, not work. This release caps it, measures it, and says which work is a ticket and which a short chat. Details: [docs/cost.md](docs/cost.md); rules: protocol section 13.

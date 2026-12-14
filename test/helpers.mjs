@@ -21,7 +21,9 @@ const ticket = (o) => ({
   ...o,
 });
 
-export function sandbox({ tiers } = {}) {
+// validator: true keeps the review gate of board.json (a VALIDATION PASS before DONE, protocol 6.3.2); the
+// other tests turn it off, since they are about other steps.
+export function sandbox({ tiers, validator = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kanban-test-'));
   fs.cpSync(path.join(REPO, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
   fs.cpSync(path.join(REPO, 'docs', 'kanban'), path.join(dir, 'docs', 'kanban'), { recursive: true });
@@ -30,6 +32,7 @@ export function sandbox({ tiers } = {}) {
   }
   fs.rmSync(path.join(dir, 'docs/kanban/.script-writes.json'), { force: true });
   const board = JSON.parse(fs.readFileSync(path.join(dir, 'docs/kanban/board.json'), 'utf8'));
+  if (!validator) board.review = { ...board.review, validator: 'off' };
   board.stories = [ticket({ id: 'STORY-001', title: 'Story', status: 'TODO', points: 5, model: 'large', children: ['TASK-001', 'TASK-002'] })];
   board.tasks = [
     ticket({ id: 'TASK-001', title: 'Medium task', status: 'TODO', points: 3, parent: 'STORY-001', model: 'medium' }),

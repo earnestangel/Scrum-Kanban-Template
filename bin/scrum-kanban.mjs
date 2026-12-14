@@ -346,7 +346,11 @@ function install(isUpgrade) {
   }
   if (!dryRun && Object.keys(scriptWrites).length) recordScriptWrites(DEST, scriptWrites);
 
-  // MCP entries for every AI tool: the coordinator server, and one worker server per tier (mcp-setup.mjs).
+  // Board data: scripts/kanban/migrate.mjs brings board.json to this version's schema, in place, and renders it.
+  // Before mcp-setup: the agent files take their context budgets (autoCompactWindow) from the migrated "cost".
+  const migrated = self ? null : migrateBoard();
+
+  // MCP entries for every AI tool: the coordinator server, one worker server per tier, the validators, the scout (mcp-setup.mjs).
   if (cfg.mcp.enabled && !self) {
     if (dryRun) log.push('mcp      scripts/kanban/mcp-setup.mjs would write the MCP entries (.mcp.json, .claude/agents/ticket-worker-<tier>.md, ...)');
     else {
@@ -355,9 +359,6 @@ function install(isUpgrade) {
       if (r.status !== 0) manual.push(`scripts/kanban/mcp-setup.mjs failed: ${(r.stderr || r.stdout).trim()}`);
     }
   }
-
-  // Board data: scripts/kanban/migrate.mjs brings board.json to this version's schema, in place, and renders it.
-  const migrated = self ? null : migrateBoard();
 
   console.log(`${dryRun ? '[dry run] ' : ''}Scrum Kanban ${PKG.version} ${isUpgrade ? 'upgrade' : 'install'} into ${DEST}`);
   console.log(log.length ? log.map((l) => '  ' + l).join('\n') : '  nothing to change');

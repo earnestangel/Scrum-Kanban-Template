@@ -20,12 +20,13 @@ Hard lines for every agent, on every provider (protocol section 1.3).
 - Set the status or points of an epic, or of a story that has children. They follow the children (protocol section 4.1).
 - Build something other than the design, or leave part of it out, without an accepted ADR. Only the developers accept an ADR, by vote (protocol sections 10.4, 11). A gap in the ticket or the design is a question for them (`kanban_ask`), never a choice.
 - Vote, sign a vote, or write in `docs/kanban/votes/`, `docs/kanban/proof/`, or `docs/kanban/team.json`. Only the developers vote, on the web board (protocol section 11.4).
-- Keep a session going past its context cap (`board.json` `cost`, protocol section 13): the coordinator wraps up into the `STATE` block and the user starts a new session; a worker hands over `PAUSED`.
+- Lose work to a compaction (`board.json` `cost`, protocol section 13.2). Near the context budget, put what must survive on the board (the coordinator: the `STATE` block; a worker: `kanban_checkpoint`) and go on after the compaction. Wrap up (the coordinator) or hand over `PAUSED` (a worker) only when the hook stops the tools because no compaction ran.
+- Write a `VALIDATION` entry unless you are that ticket's validator, or change a file as a validator or a scout (protocol section 6.3.2).
 - Keep a project fact only in a provider's private memory. Project facts go into the findings folder, indexed in `docs/kanban/KNOWLEDGE.md` (`kanban_finding`). Provider memory holds the user's preferences only (protocol section 6.7).
 
-**The coordinator MUST NOT** execute a ticket itself (exception: a 1 point mechanical chore, recorded with claim and handover), or edit files outside `docs/kanban/` and the `coordinator_paths` globs while a ticket is `IN_PROGRESS`.
+**The coordinator MUST NOT** execute a ticket itself (exception: a 1 point mechanical chore, recorded with claim and handover), edit files outside `docs/kanban/` and the `coordinator_paths` globs while a ticket is `IN_PROGRESS`, or read code, logs, or command output at length: a scout reads for it, a validator checks the work (protocol section 13.1).
 
-**The coordinator MUST** keep `BOARD.md` rendered, groom before `TODO`, reconcile orphaned claims at session start, resolve or escalate every `BLOCKED` ticket, check the Definition of Done before `DONE`, keep every open epic and story `STATE` true, raise what waits on the developers as a decision card (`kanban_ask`) and apply the cards they passed, submit a story's proof once its tickets are done, check tickets against the design sources at grooming and review, and stop and ask the user when an Epic or Story completes.
+**The coordinator MUST** keep `BOARD.md` rendered, groom before `TODO`, reconcile orphaned claims at session start, resolve or escalate every `BLOCKED` ticket, have a validator check every `REVIEW` ticket that `board.json` `review` requires (default: 2 points or more), check the Definition of Done before `DONE`, keep every open epic and story `STATE` true, raise what waits on the developers as a decision card (`kanban_ask`) and apply the cards they passed, submit a story's proof once its tickets are done, check tickets against the design sources at grooming and review, and stop and ask the user when an Epic or Story completes.
 
 ### 1.2. Roles and tools
 The workflow is provider-agnostic: Claude Code, Codex, Gemini CLI, opencode, and any agent that reads `AGENTS.md` run the same steps.
@@ -35,19 +36,21 @@ The workflow is provider-agnostic: Claude Code, Codex, Gemini CLI, opencode, and
   - Claude Code: Agent tool, `subagent_type: "ticket-worker-<tier>"`. The agent carries its own `kanban-worker` server with its model fixed (`node scripts/kanban/mcp-setup.mjs` writes it). A hook denies other dispatches.
   - Other tools: a subagent or headless run on a model listed for the tier, with the `kanban-worker-<tier>` server ([docs/kanban/providers.md](docs/kanban/providers.md)).
   - No way to run the tier: stop and ask the user. Run it inline only when the user sets `KANBAN_INLINE=<ID>`.
+- **Validator** (one `REVIEW` ticket, `medium` or the ticket's tier when higher, read only): prompt `Validate <ID>.`, skill **kanban-validator**. Claude Code: `subagent_type: "ticket-validator-<tier>"`; other tools: the `kanban-validator-<tier>` server.
+- **Scout** (one question about the code for the coordinator, `medium`, read only): prompt `Scout <ID>: <question>` or `Scout: <question>`, skill **kanban-validator**. Claude Code: `subagent_type: "ticket-scout"`; other tools: the `kanban-scout` server.
 - Without MCP, the same commands are `node scripts/kanban/ticket.mjs <command> --terse` (run it without arguments for the list).
 
 ### 1.3. WIP, escalation, session start
 - Several developers share the board through the `kanban/state` branch when `board.json` has `shared` (protocol section 12): claims, leases, locks, IDs. `kanban_team` shows the others' work; take `kanban_lock` before an apply or a deploy.
 - To start a ticket while `wip_limit` tickets are active: **stop and ask the user** whether to `PAUSE` or `ABANDON` one. Parallel tickets need disjoint files.
 - A worker that cannot go on hands over `BLOCKED` with the reason and stops. The coordinator resolves it or asks the user.
-- **The lane** (protocol section 13.1): a one-file change of about 30 lines, or a question about the code, is a new short chat on a medium-tier model; anything with acceptance criteria is a ticket. The coordinator does not implement, run builds, or read logs at length.
+- **The lane** (protocol section 13.1): a one-file change of about 30 lines, or the user's question about the code, is a new short chat on a medium-tier model; anything with acceptance criteria is a ticket. The coordinator does not implement, run builds, or read logs at length; its own questions about the code go to a scout.
 - Every session starts with `kanban_brief` (`node scripts/kanban/render-board.mjs --check`). Tell the user what waits on them before new work (protocol sections 5.3, 5.4).
 
 ### 1.4. Definitions (protocol section 3)
 - **Groomed** (`TODO`): Fibonacci points, `model`, `context`, `acceptance`, `verify_cmd`, a `GROOMING` entry, and a design link once the board declares design sources.
 - **Review**: `verify` passed since the claim, every acceptance item met with evidence, every `FLAG` addressed, choices made listed, a **Design check** with design sources.
-- **Done**: the coordinator reran `verify`, checked acceptance against the diff, and wrote the review (`REWORK` needs a reason). A story or epic closes with `close` and a **Knowledge** line; a story with a `proof_cmd`, once the developers approved its proof run (protocol section 11.5).
+- **Done**: `verify` rerun after the handover and acceptance checked against the diff, by the validator (a `VALIDATION · PASS` entry, required from 2 points by default) or by the coordinator, and the coordinator wrote the review (`REWORK` needs a reason). A story or epic closes with `close` and a **Knowledge** line; a story with a `proof_cmd`, once the developers approved its proof run (protocol section 11.5).
 
 ### 1.5. Board files
 - `docs/kanban/board.json` is the only source of truth; `BOARD.md` is generated. Notes in `docs/kanban/handovers/` are append-only, except the `STATE` block of epics and stories.
